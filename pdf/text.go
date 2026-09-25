@@ -1,8 +1,10 @@
 package pdf
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,9 +13,30 @@ import (
 type TextSpan struct {
 	X, Y     float64
 	EndX     float64 // X position after this span (for accurate gap detection)
-	FontSize float64
+	FontSize float64 // em height as drawn on the page, not the Tf operand
 	Font     string
 	Text     string
+
+	// emWidth is the em along the baseline. Horizontal scaling (Tz), or a
+	// matrix that stretches one axis more than the other, sets it apart from
+	// FontSize. Zero on spans built outside the extractor.
+	emWidth float64
+
+	// angle is the direction the baseline runs in, in radians anticlockwise
+	// from left to right, in [-3π/4, 5π/4): no common direction sits at the
+	// wrap. endY pairs with EndX. Both are zero on spans built outside the
+	// extractor, which read left to right.
+	angle float64
+	endY  float64
+}
+
+// em is what horizontal distances along the span are judged against: word
+// gaps, and widths the span did not record.
+func (s TextSpan) em() float64 {
+	if s.emWidth > 0 {
+		return s.emWidth
+	}
+	return s.FontSize
 }
 
 // TextLine is a reconstructed line of text.
@@ -31,7 +54,7 @@ func ExtractText(content []byte, fonts map[Name]Dict, reader *Reader) []TextSpan
 // ExtractTextWithResources extracts text with access to full page resources
 // (needed for Form XObject extraction via the Do operator).
 func ExtractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reader, resources Dict) []TextSpan {
-	return extractTextWithResources(content, fonts, reader, resources, 0, nil, nil)
+	return extractTextWithResources(content, fonts, reader, resources, identity, 0, nil, nil)
 }
 
 // ExtractPageText extracts text from a page, handling rotation and resources automatically.
@@ -40,8 +63,8 @@ func ExtractPageText(page Dict, reader *Reader) []TextSpan {
 	return spans
 }
 
-// extractPage walks a page's content once. When paths is not nil it also
-// collects the page's fills, carried into displayed space as the spans are.
+// extractPage walks a page's content once, in displayed space. When paths is
+// not nil it also collects the page's fills.
 func extractPage(page Dict, reader *Reader, paths *pathCollector) ([]TextSpan, error) {
 	content, err := reader.PageContent(page)
 	if err != nil || content == nil {
@@ -49,38 +72,23 @@ func extractPage(page Dict, reader *Reader, paths *pathCollector) ([]TextSpan, e
 	}
 	fonts := reader.PageFonts(page)
 	resources := reader.PageResources(page)
-	spans := extractTextWithResources(content, fonts, reader, resources, 0, nil, paths)
-
-	rotM, rotated := pageRotationMatrix(page)
-	if !rotated {
-		return spans, nil
-	}
-	paths.transformSince(0, rotM)
-	for i := range spans {
-		x, y := applyMatrix6(rotM, spans[i].X, spans[i].Y)
-		if spans[i].EndX != 0 {
-			spans[i].EndX, _ = applyMatrix6(rotM, spans[i].EndX, spans[i].Y)
-		}
-		spans[i].X = x
-		spans[i].Y = y
-	}
-
-	return spans, nil
+	return extractTextWithResources(content, fonts, reader, resources, pageRotationMatrix(page), 0, nil, paths), nil
 }
+
+var identity = [6]float64{1, 0, 0, 1, 0, 0}
 
 // pageRotationMatrix returns the map from unrotated user space — the space page
 // content is drawn in — to the page's displayed space, which is what a viewer
-// shows and what Page.Search reports matches in. The second result is false
-// when /Rotate leaves the two spaces identical, so callers can skip the walk.
+// shows and what Page.Search reports matches in.
 //
 // The origin (x0, y0) is carried through so rotated positions stay about the
 // page's true origin — the inverse of the map rotateOverlaySpace applies to
 // overlays, so the two round-trip exactly.
-func pageRotationMatrix(page Dict) ([6]float64, bool) {
+func pageRotationMatrix(page Dict) [6]float64 {
 	rotate, _ := page.Int("Rotate")
 	rotate = ((rotate % 360) + 360) % 360
 	if rotate == 0 {
-		return [6]float64{1, 0, 0, 1, 0, 0}, false
+		return identity
 	}
 
 	// MediaBox is [llx lly urx ury].
@@ -94,13 +102,13 @@ func pageRotationMatrix(page Dict) ([6]float64, bool) {
 
 	switch rotate {
 	case 90:
-		return [6]float64{0, -1, 1, 0, x0 - y0, width + x0 + y0}, true
+		return [6]float64{0, -1, 1, 0, x0 - y0, width + x0 + y0}
 	case 180:
-		return [6]float64{-1, 0, 0, -1, width + 2*x0, height + 2*y0}, true
+		return [6]float64{-1, 0, 0, -1, width + 2*x0, height + 2*y0}
 	case 270:
-		return [6]float64{0, 1, -1, 0, height + x0 + y0, y0 - x0}, true
+		return [6]float64{0, 1, -1, 0, height + x0 + y0, y0 - x0}
 	}
-	return [6]float64{1, 0, 0, 1, 0, 0}, false
+	return identity
 }
 
 // applyMatrix6 maps a point through an affine transform.
@@ -108,7 +116,10 @@ func applyMatrix6(m [6]float64, x, y float64) (float64, float64) {
 	return m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]
 }
 
-func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reader, resources Dict, depth int, rec *showRecorder, paths *pathCollector) []TextSpan {
+// extractTextWithResources walks content with ctm as the transformation matrix
+// it starts from, so every span, glyph and fill it records is in the space ctm
+// maps to: a form's content is walked from the transform that places the form.
+func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reader, resources Dict, ctm [6]float64, depth int, rec *showRecorder, paths *pathCollector) []TextSpan {
 	const maxDepth = 10
 	if depth > maxDepth {
 		return nil
@@ -128,9 +139,8 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 	}
 
 	var (
-		ctm      = [6]float64{1, 0, 0, 1, 0, 0} // current transformation matrix
-		tm       [6]float64                     // text matrix
-		lm       [6]float64                     // line matrix
+		tm       [6]float64 // text matrix
+		lm       [6]float64 // line matrix
 		fontSize float64
 		fontName string
 		tl       float64       // leading
@@ -140,19 +150,11 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		gsStack  []graphicsState
 	)
 
-	// Marked content state for ActualText extraction.
-	type markedEntry struct {
-		actualText string
-		hasActual  bool
-		startX     float64
-		startY     float64
-		suppress   bool // suppress glyph output when ActualText active
-	}
-	var markedStack []markedEntry
+	var sections []*section // marked-content sections open in this stream
 
 	// Font-specific decoding.
 	toUnicodeMaps := make(map[string]map[uint16]string)
-	encodingDiffs := make(map[string]map[byte]string)
+	encodings := make(map[string]map[byte]string)
 	fontWidths := make(map[string]map[int]float64)
 	fontFirstChars := make(map[string]int)
 	fontMissingWidths := make(map[string]float64)
@@ -163,9 +165,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		if umap := reader.ToUnicodeMap(fd); umap != nil {
 			toUnicodeMaps[sname] = umap
 		}
-		if diffs := reader.FontEncoding(fd); diffs != nil {
-			encodingDiffs[sname] = diffs
-		}
+		encodings[sname] = reader.FontEncoding(fd)
 
 		subtype, _ := fd.Name("Subtype")
 
@@ -233,8 +233,6 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		}
 	}
 
-	identity := [6]float64{1, 0, 0, 1, 0, 0}
-
 	// operand stack for content stream parsing.
 	var stack []any
 
@@ -261,57 +259,49 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		return compositeFont[fontName]
 	}
 
+	// decodeByte reads one code of a simple font through its encoding, which
+	// names only the codes that are not ASCII: a code it leaves out is ASCII
+	// below 0x80, and above it is one the encoding does not define.
+	decodeByte := func(b byte) string {
+		if name, ok := encodings[fontName][b]; ok {
+			return glyphToString(name)
+		}
+		if b < 0x80 {
+			return string(rune(b))
+		}
+		return ""
+	}
+
 	decodeString := func(s string) string {
 		raw := []byte(s)
+		umap := toUnicodeMaps[fontName]
+		// For composite fonts, always use 2-byte.
+		// For simple fonts, detect based on map contents.
 		isTwoByte := isComposite()
-
-		// Try ToUnicode map first.
-		if umap, ok := toUnicodeMaps[fontName]; ok && umap != nil {
-			var result strings.Builder
-			// For composite fonts, always use 2-byte.
-			// For simple fonts, detect based on map contents.
-			if !isTwoByte && len(raw) >= 2 {
-				code := uint16(raw[0])<<8 | uint16(raw[1])
-				if _, ok := umap[code]; ok {
-					isTwoByte = true
-				}
-			}
-			if isTwoByte && len(raw)%2 == 0 {
-				for i := 0; i+1 < len(raw); i += 2 {
-					code := uint16(raw[i])<<8 | uint16(raw[i+1])
-					if u, ok := umap[code]; ok {
-						result.WriteString(u)
-					} else {
-						result.WriteRune(rune(code))
-					}
-				}
-			} else {
-				for _, b := range raw {
-					if u, ok := umap[uint16(b)]; ok {
-						result.WriteString(u)
-					} else {
-						result.WriteByte(b)
-					}
-				}
-			}
-			return result.String()
+		if !isTwoByte && len(raw) >= 2 {
+			_, isTwoByte = umap[uint16(raw[0])<<8|uint16(raw[1])]
 		}
 
-		// Try encoding differences.
-		if diffs, ok := encodingDiffs[fontName]; ok && diffs != nil {
-			var result strings.Builder
-			for _, b := range raw {
-				if name, ok := diffs[b]; ok {
-					result.WriteString(glyphToString(name))
+		var result strings.Builder
+		if umap != nil && isTwoByte && len(raw)%2 == 0 {
+			for i := 0; i+1 < len(raw); i += 2 {
+				code := uint16(raw[i])<<8 | uint16(raw[i+1])
+				if u, ok := umap[code]; ok {
+					result.WriteString(u)
 				} else {
-					result.WriteByte(b)
+					result.WriteRune(rune(code))
 				}
 			}
-			return result.String()
+		} else {
+			for _, b := range raw {
+				if u, ok := umap[uint16(b)]; ok {
+					result.WriteString(u)
+				} else {
+					result.WriteString(decodeByte(b))
+				}
+			}
 		}
-
-		// WinAnsiEncoding fallback (covers most modern PDFs).
-		return winansiDecode(s)
+		return result.String()
 	}
 
 	// codeAdvance is the pen's travel over the character code at s[i], in text
@@ -383,32 +373,43 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		tm[5] += d * tm[1]
 	}
 
+	// drawnEm is the em as drawn on the page: its height, its width along the
+	// baseline, and the baseline's direction.
+	drawnEm := func() (height, width, angle float64) {
+		trm := matMul6(tm, ctm)
+		angle = math.Atan2(trm[1], trm[0])
+		if angle < -3*math.Pi/4 {
+			angle += 2 * math.Pi
+		}
+		return fontSize * math.Hypot(trm[2], trm[3]),
+			fontSize * th / 100 * math.Hypot(trm[0], trm[1]),
+			angle
+	}
+
 	showString := func(s string) {
 		// The pen advances over every code, whether or not the font gives it a
 		// Unicode meaning: a string that decodes to nothing still occupies its
 		// width, and still has glyphs redaction may need to remove.
 		x, y := applyMatrix6(ctm, tm[4], tm[5])
+		height, width, angle := drawnEm()
 		decoded := decodeString(s)
-		rec.show(decoded, fontSize, advanceTextMatrix(s))
-		if decoded == "" {
-			return
-		}
-		// Suppress glyph output when ActualText is active — the EMC handler
-		// will emit the ActualText string instead.
-		for _, m := range markedStack {
-			if m.suppress {
-				return
-			}
-		}
-		endX, _ := applyMatrix6(ctm, tm[4], tm[5])
-		spans = append(spans, TextSpan{
+		glyphs := advanceTextMatrix(s)
+		endX, endY := applyMatrix6(ctm, tm[4], tm[5])
+		span := TextSpan{
 			X:        x,
 			Y:        y,
 			EndX:     endX,
-			FontSize: fontSize,
+			FontSize: height,
 			Font:     fontName,
 			Text:     decoded,
-		})
+			emWidth:  width,
+			angle:    angle,
+			endY:     endY,
+		}
+		rec.show(span, glyphs)
+		if decoded != "" {
+			spans = append(spans, span)
+		}
 	}
 
 	// Byte offset of the first operand since the last operator: an operator
@@ -444,8 +445,15 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			stack = append(stack, arr)
 			continue
 		case TDictStart:
-			// Skip inline dicts (inline images etc).
-			skipInlineDict(lex)
+			// A property list, for BDC or DP. One that does not parse is
+			// skipped whole, so what follows it still reads as operators.
+			start := lex.Pos()
+			if dict, err := (&Parser{lex: lex}).parseDict(); err == nil {
+				stack = append(stack, dict)
+			} else {
+				lex.SetPos(start)
+				skipInlineDict(lex)
+			}
 			continue
 		}
 
@@ -630,58 +638,22 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 									formCTM = matMul6(fm, ctm)
 								}
 								formResources, _ := reader.ResolveDict(stream.Dict["Resources"])
-								outer := rec.enter(xobjRef, stream.Data, formCTM)
-								formFills := paths.mark()
-								formSpans := extractTextWithResources(stream.Data, formFonts, reader, formResources, depth+1, rec, paths)
+								outer := rec.enter(xobjRef, stream.Data)
+								spans = append(spans, extractTextWithResources(stream.Data, formFonts, reader, formResources, formCTM, depth+1, rec, paths)...)
 								rec.leave(outer)
-								paths.transformSince(formFills, formCTM)
-								// Transform form spans through the form's CTM.
-								for i := range formSpans {
-									formSpans[i].X, formSpans[i].Y = applyMatrix6(formCTM, formSpans[i].X, formSpans[i].Y)
-								}
-								spans = append(spans, formSpans...)
 							}
 						}
 					}
 				}
 			}
 
-		case "BMC":
-			// Begin marked content (no properties).
-			markedStack = append(markedStack, markedEntry{})
-
-		case "BDC":
-			// Begin marked content with properties dict.
-			entry := markedEntry{}
-			if len(stack) >= 2 {
-				if props, ok := stack[len(stack)-1].(Dict); ok {
-					if at, ok := props.String("ActualText"); ok {
-						entry.actualText = decodeActualText(at)
-						entry.hasActual = true
-						entry.suppress = true
-						entry.startX = tm[4]
-						entry.startY = tm[5]
-					}
-				}
-			}
-			markedStack = append(markedStack, entry)
+		case "BMC", "BDC":
+			sections = append(sections, rec.beginSection(operandStart, lex.Pos(), stack, resources, reader))
 
 		case "EMC":
-			// End marked content.
-			if len(markedStack) > 0 {
-				top := markedStack[len(markedStack)-1]
-				markedStack = markedStack[:len(markedStack)-1]
-				if top.hasActual && top.actualText != "" {
-					x, y := applyMatrix6(ctm, top.startX, top.startY)
-					spans = append(spans, TextSpan{
-						X:        x,
-						Y:        y,
-						EndX:     x, // approximate
-						FontSize: fontSize,
-						Font:     fontName,
-						Text:     top.actualText,
-					})
-				}
+			if n := len(sections); n > 0 {
+				rec.endSection(sections[n-1])
+				sections = sections[:n-1]
 			}
 
 		case "BI":
@@ -705,6 +677,10 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		operandStart = lex.Pos()
 	}
 
+	// A section the stream never closes runs to its end.
+	for _, open := range sections {
+		rec.endSection(open)
+	}
 	return spans
 }
 
@@ -733,29 +709,6 @@ func parseInlineArray(lex *Lexer) Array {
 	return arr
 }
 
-// decodeActualText handles ActualText strings which may be UTF-16BE with BOM.
-func decodeActualText(s string) string {
-	raw := []byte(s)
-	if len(raw) >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-		// UTF-16BE with BOM.
-		var runes []rune
-		for i := 2; i+1 < len(raw); i += 2 {
-			u := rune(raw[i])<<8 | rune(raw[i+1])
-			// Handle surrogate pairs.
-			if u >= 0xD800 && u <= 0xDBFF && i+3 < len(raw) {
-				lo := rune(raw[i+2])<<8 | rune(raw[i+3])
-				if lo >= 0xDC00 && lo <= 0xDFFF {
-					u = 0x10000 + (u-0xD800)*0x400 + (lo - 0xDC00)
-					i += 2
-				}
-			}
-			runes = append(runes, u)
-		}
-		return string(runes)
-	}
-	return s
-}
-
 func skipInlineDict(lex *Lexer) {
 	depth := 1
 	for depth > 0 {
@@ -772,8 +725,13 @@ func skipInlineDict(lex *Lexer) {
 	}
 }
 
+// skipInlineImage moves lex from just after BI to just after the image's EI.
+// Image data is binary and can hold EI by chance, so unfiltered data ends
+// where its dictionary says it does; filtered data has no length to compute,
+// and ends at the first EI the content stream carries on after.
 func skipInlineImage(lex *Lexer) {
-	// Parse the inline image dict until ID keyword.
+	dict := Dict{}
+	p := Parser{lex: lex}
 	for {
 		tok, err := lex.NextToken()
 		if err != nil || tok.Type == TEOF {
@@ -782,163 +740,433 @@ func skipInlineImage(lex *Lexer) {
 		if tok.Type == TKeyword && tok.Str == "ID" {
 			break
 		}
+		if tok.Type == TName {
+			if dict[Name(tok.Str)], err = p.ParseObject(); err != nil {
+				return
+			}
+		}
 	}
 	// Skip single whitespace byte after ID.
 	if !lex.AtEnd() {
 		lex.read()
 	}
-	// Scan raw bytes for whitespace + "EI" + (whitespace or delimiter or EOF).
-	for lex.pos < len(lex.data)-2 {
-		if isWhitespace(lex.data[lex.pos]) &&
-			lex.data[lex.pos+1] == 'E' && lex.data[lex.pos+2] == 'I' {
-			if lex.pos+3 >= len(lex.data) || isWhitespace(lex.data[lex.pos+3]) || isDelimiter(lex.data[lex.pos+3]) {
-				lex.pos += 3
-				return
-			}
+	data := lex.data
+	if n, ok := inlineImageLength(dict, len(data)-lex.pos); ok {
+		end := lex.pos + n
+		for end < len(data) && isWhitespace(data[end]) {
+			end++
+		}
+		if atEI(data, end) {
+			lex.pos = end + 2
+			return
+		}
+	}
+	for lex.pos < len(data)-2 {
+		if isWhitespace(data[lex.pos]) && atEI(data, lex.pos+1) && resumesContent(data[lex.pos+3:]) {
+			lex.pos += 3
+			return
 		}
 		lex.pos++
 	}
 }
+
+// inlineImageLength is the byte length of an unfiltered inline image's data,
+// rows padded to whole bytes, when its dictionary determines one that fits in
+// the avail bytes left. A colour space named in the page's resources does not.
+func inlineImageLength(d Dict, avail int) (int, bool) {
+	entry := func(abbrev, full Name) any {
+		if v, ok := d[abbrev]; ok {
+			return v
+		}
+		return d[full]
+	}
+	if entry("F", "Filter") != nil {
+		return 0, false
+	}
+	w, _ := entry("W", "Width").(int)
+	h, _ := entry("H", "Height").(int)
+	bpc, _ := entry("BPC", "BitsPerComponent").(int)
+	components := 1
+	if mask, _ := entry("IM", "ImageMask").(bool); mask {
+		bpc = 1
+	} else {
+		switch cs := entry("CS", "ColorSpace").(type) {
+		case Name:
+			components = map[Name]int{"G": 1, "DeviceGray": 1, "RGB": 3, "DeviceRGB": 3, "CMYK": 4, "DeviceCMYK": 4}[cs]
+		case Array:
+			if len(cs) == 0 || cs[0] != Name("I") && cs[0] != Name("Indexed") {
+				components = 0
+			}
+		default:
+			components = 0
+		}
+	}
+	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || components == 0 || w > avail*8 {
+		return 0, false
+	}
+	row := (w*components*bpc + 7) / 8
+	if h > avail/row {
+		return 0, false
+	}
+	return row * h, true
+}
+
+// atEI reports whether data holds the EI operator at i.
+func atEI(data []byte, i int) bool {
+	return i+2 <= len(data) && data[i] == 'E' && data[i+1] == 'I' &&
+		(i+2 == len(data) || isWhitespace(data[i+2]) || isDelimiter(data[i+2]))
+}
+
+// resumesContent reports whether rest, the bytes after a candidate EI, read as
+// the content stream carrying on: operands and known operators, lexed without
+// error, for three operators, up to the next inline image, or to the end.
+// Image data after a false EI soon lexes into an error, such as a literal
+// string left open, or into a word that is no operator. The look ahead stops
+// at window bytes, and a candidate still reading as content there is accepted:
+// content can hold a comment or string longer than any window.
+func resumesContent(rest []byte) bool {
+	const window = 256
+	lex := NewLexer(rest[:min(len(rest), window)])
+	for ops := 0; ops < 3; {
+		tok, err := lex.NextToken()
+		switch {
+		case lex.AtEnd() && len(rest) > window:
+			return true
+		case err != nil:
+			return false
+		case tok.Type == TEOF:
+			return true
+		case tok.Type != TKeyword:
+			continue
+		case tok.Str == "BI":
+			return true
+		case !contentOperators[tok.Str]:
+			return false
+		}
+		ops++
+	}
+	return true
+}
+
+// contentOperators are the content stream operators (PDF 32000-1, Annex A),
+// less ID and EI, which cannot follow the end of an inline image.
+var contentOperators = func() map[string]bool {
+	ops := make(map[string]bool)
+	for _, op := range strings.Fields(`b B b* B* BDC BI BMC BT BX c cm CS cs d d0 d1
+		Do DP EMC ET EX f F f* G g gs h i j J K k l m M MP n q Q re RG rg ri s S SC sc
+		SCN scn sh T* Tc Td TD Tf Tj TJ TL Tm Tr Ts Tw Tz v w W W* y ' "`) {
+		ops[op] = true
+	}
+	return ops
+}()
 
 // lineYTolerance is how far two baselines may sit apart and still be read as
 // one line.
 const lineYTolerance = 1.0
 
 // spanGap is the whitespace that stands in for the horizontal distance between
-// two pieces of text on one line. PDF draws words where it wants them and says
-// nothing about the spaces between; the gap is all there is to go on.
+// two spans on one line. PDF draws words where it wants them and says nothing
+// about the spaces between; the gap is all there is to go on. The spans are
+// as readLines turned them, their baseline running left to right.
 //
 // Both the reader's view of a page and redaction's view of it are assembled
 // with this rule. They have to agree: removal locates text by searching what
 // the page says, so a space one of them inserts and the other does not is a
 // query that Page.Search answers and RemoveText silently does not.
-func spanGap(gap, fontSize float64) string {
-	spaceWidth := math.Max(fontSize*0.25, 2)
+func spanGap(prev, cur TextSpan) string {
+	gap, em := cur.X-prev.end(), cur.em()
+	spaceWidth := math.Max(em*0.25, 2)
 	if gap > spaceWidth {
 		// Proportional, so tabulated columns keep their shape, capped so a
 		// wide margin does not become a wall of spaces.
 		const spaces = "          "
 		return spaces[:min(int(gap/spaceWidth), len(spaces))]
 	}
-	if gap > 0.5 {
+	// Relative to the size, so letter-spacing is not taken for word breaks:
+	// tracking of 0.7pt on an 8pt em is still one word.
+	if gap > math.Max(em*0.15, 0.5) {
 		return " "
 	}
 	return ""
 }
 
-// spanEnd is where a piece of text leaves the pen, estimated from its width
-// when it did not record an end of its own.
-func spanEnd(startX, endX, fontSize float64, text string) float64 {
-	if endX > startX {
-		return endX
+// end is where the span leaves the pen, estimated from its width when it did
+// not record an end of its own.
+func (s TextSpan) end() float64 {
+	if s.EndX > s.X {
+		return s.EndX
 	}
-	return startX + float64(utf8.RuneCountInString(text))*fontSize*0.5
+	return s.X + float64(utf8.RuneCountInString(s.Text))*s.em()*0.5
 }
 
-// BuildLines groups text spans into lines and reconstructs text.
-func BuildLines(spans []TextSpan) []TextLine {
-	if len(spans) == 0 {
-		return nil
+// turned is the span turned clockwise by angle, which lays a baseline running
+// in that direction left to right.
+func (s TextSpan) turned(angle float64) TextSpan {
+	sin, cos := math.Sincos(angle)
+	turn := func(x, y float64) (float64, float64) {
+		return x*cos + y*sin, y*cos - x*sin
 	}
+	s.X, s.Y = turn(s.X, s.Y)
+	s.EndX, s.endY = turn(s.EndX, s.endY)
+	return s
+}
 
-	// Group spans by Y coordinate (with tolerance).
-	// Keep tight to avoid merging overlapping text layers at similar Y positions.
-	sort.Slice(spans, func(i, j int) bool {
-		return spans[i].Y > spans[j].Y // top to bottom
-	})
+// angleTolerance is how far apart two baselines may run, in radians, and
+// still be read as running the same way.
+const angleTolerance = math.Pi / 180
 
-	var lines []TextLine
-	var currentLine *TextLine
+// placed is a span's place in reading order: its index, and the whitespace
+// between it and the span before it on the line.
+type placed struct {
+	span int
+	gap  string
+}
 
-	for _, span := range spans {
-		if currentLine == nil || math.Abs(span.Y-currentLine.Y) > lineYTolerance {
-			lines = append(lines, TextLine{Y: span.Y})
-			currentLine = &lines[len(lines)-1]
+// readLine is one line in reading order. main is the span of the text the
+// line is set in, its largest: where a superscript or subscript sits is no
+// guide to where the line is.
+type readLine struct {
+	main  int
+	spans []placed
+}
+
+// readLines groups spans into lines in reading order: lines down the page,
+// and each line's spans along its baseline. Spans are grouped by the direction
+// they run in before their baseline, so a label drawn up the side of a drawing
+// is one line rather than a column of one-glyph lines; each direction is
+// turned level before its lines are found, and its gaps measured. The reader,
+// redaction and Page.Search all read the page through this, so they read it
+// the same way.
+func readLines(spans []TextSpan) []readLine {
+	order := make([]int, len(spans))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(spans[a].angle, spans[b].angle) })
+
+	up := make([]TextSpan, len(spans))
+	var lines []readLine
+	for start := 0; start < len(order); {
+		end := start + 1
+		for end < len(order) && spans[order[end]].angle-spans[order[start]].angle <= angleTolerance {
+			end++
 		}
-		currentLine.Spans = append(currentLine.Spans, span)
-	}
+		// Turned by the direction the middle of them runs in, not a rounded
+		// one: a long baseline turned by a fraction of a degree too little
+		// climbs out of its own line. A level page with a few skewed spans
+		// stays level.
+		group := order[start:end]
+		turn := spans[group[len(group)/2]].angle
+		for _, i := range group {
+			up[i] = spans[i].turned(turn)
+		}
+		slices.SortStableFunc(group, func(a, b int) int { return cmp.Compare(up[b].Y, up[a].Y) })
 
-	// Sort spans within each line by X and build text.
-	for i := range lines {
-		sortSpansByX(lines[i].Spans)
-
-		var buf strings.Builder
-		prevEnd := -1.0
-		for _, span := range lines[i].Spans {
-			if prevEnd >= 0 {
-				buf.WriteString(spanGap(span.X-prevEnd, span.FontSize))
+		// Measured against the first span of the line rather than the
+		// previous one, so a drifting baseline does not walk a line apart one
+		// span at a time. Kept tight so overlapping text layers stay apart.
+		var found [][]int
+		for i, first := 1, 0; i <= len(group); i++ {
+			if i < len(group) && math.Abs(up[group[i]].Y-up[group[first]].Y) <= lineYTolerance {
+				continue
 			}
-			buf.WriteString(span.Text)
-			prevEnd = spanEnd(span.X, span.EndX, span.FontSize, span.Text)
+			found = append(found, group[first:i:i])
+			first = i
 		}
-		lines[i].Text = buf.String()
-	}
 
+		// A superscript can carry one of its own; each pass settles one
+		// level, and every move empties a line, so the passes end.
+		for moved := attachRaised(found, up); moved != nil; moved = attachRaised(found, up) {
+			found = slices.DeleteFunc(moved, func(line []int) bool { return len(line) == 0 })
+		}
+		for _, line := range found {
+			slices.SortStableFunc(line, func(a, b int) int { return cmp.Compare(up[a].X, up[b].X) })
+			read := readLine{main: line[0], spans: make([]placed, len(line))}
+			for k, span := range line {
+				read.spans[k].span = span
+				if k > 0 {
+					read.spans[k].gap = spanGap(up[line[k-1]], up[span])
+				}
+				if up[span].FontSize > up[read.main].FontSize {
+					read.main = span
+				}
+			}
+			lines = append(lines, read)
+		}
+		start = end
+	}
+	slices.SortStableFunc(lines, func(a, b readLine) int {
+		return cmp.Compare(spans[b.main].Y, spans[a.main].Y)
+	})
 	return lines
 }
 
-// glyphToString converts a PostScript glyph name to its Unicode string.
-func glyphToString(name string) string {
-	// Common glyph names.
-	if r, ok := glyphMap[name]; ok {
-		return string(r)
-	}
-	// If it looks like "uniXXXX", decode hex.
-	if strings.HasPrefix(name, "uni") && len(name) == 7 {
-		v, err := parseHexRune(name[3:])
-		if err == nil {
-			return string(v)
+// A span set at most raisedSize of a line's text size, and no more than
+// raisedAbove of that size above the line's baseline or raisedBelow below it,
+// is a superscript or subscript on the line.
+const (
+	raisedSize  = 0.8
+	raisedAbove = 0.7
+	raisedBelow = 0.35
+	raisedGap   = 0.3 // at most this far after the text, in ems of it
+)
+
+// attachRaised moves each superscript and subscript into the line it is set
+// on. They sit further off the baseline than a line may drift, but never at
+// the size of the text they belong to: same-sized text stays apart however
+// close. Touching text moves together, so a word is not taken apart for a
+// glyph at its end. lines run down the page; text that fits two lines goes to
+// the nearer baseline. It returns nil when nothing moves.
+func attachRaised(lines [][]int, up []TextSpan) [][]int {
+	type text struct{ y, size float64 }
+	main := make([]text, len(lines))
+	var largest float64
+	for i, line := range lines {
+		for _, s := range line {
+			if up[s].FontSize > main[i].size {
+				main[i] = text{up[s].Y, up[s].FontSize}
+			}
 		}
+		largest = max(largest, main[i].size)
 	}
-	if len(name) == 1 {
-		return name
+	// follows is whether run is set against the end of one of line's spans,
+	// less than a space after it, and clear of all of them: where an exponent,
+	// an index or a footnote mark goes. Smaller text in a column beside the
+	// line starts before any of it, a caption beside a heading is spaced off
+	// it, and text drawn across the line overlaps it.
+	follows := func(run, line []int, size float64) bool {
+		after, overlap := false, 0.1*size
+		for _, t := range line {
+			for _, s := range run {
+				if up[s].X < up[t].end()-overlap && up[s].end() > up[t].X+overlap {
+					return false
+				}
+			}
+			after = after || up[run[0]].X >= up[t].X && up[run[0]].X <= up[t].end()+raisedGap*size
+		}
+		return after
 	}
-	return name
+
+	hostOf := func(run []int, i int) int {
+		var size float64
+		for _, s := range run {
+			size = max(size, up[s].FontSize)
+		}
+		if size <= 0 || size > raisedSize*largest || size <= raisedSize*main[i].size {
+			return -1
+		}
+		best, nearest := -1, math.Inf(1)
+		for _, step := range [2]int{-1, 1} {
+			for j := i + step; j >= 0 && j < len(lines); j += step {
+				dy := up[run[0]].Y - main[j].y
+				if math.Abs(dy) > raisedAbove*largest+lineYTolerance {
+					break
+				}
+				host := main[j].size
+				if size <= raisedSize*host && dy <= raisedAbove*host && dy >= -raisedBelow*host &&
+					math.Abs(dy) < nearest && follows(run, lines[j], host) {
+					best, nearest = j, math.Abs(dy)
+				}
+			}
+		}
+		return best
+	}
+
+	moved, changed := make([][]int, len(lines)), false
+next:
+	for i, line := range lines {
+		slices.SortStableFunc(line, func(a, b int) int { return cmp.Compare(up[a].X, up[b].X) })
+		hosts := make([]int, len(line))
+		for start := 0; start < len(line); {
+			end := start + 1
+			for end < len(line) && up[line[end]].X-up[line[end-1]].end() <= up[line[end-1]].FontSize {
+				end++
+			}
+			h := hostOf(line[start:end], i)
+			if h < 0 {
+				// A line of text in its own right keeps what it has.
+				moved[i] = append(moved[i], line...)
+				continue next
+			}
+			for k := start; k < end; k++ {
+				hosts[k] = h
+			}
+			start = end
+		}
+		for k, s := range line {
+			moved[hosts[k]] = append(moved[hosts[k]], s)
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return moved
 }
 
-func parseHexRune(s string) (rune, error) {
-	var v rune
-	for _, c := range s {
-		v <<= 4
-		switch {
-		case c >= '0' && c <= '9':
-			v |= c - '0'
-		case c >= 'a' && c <= 'f':
-			v |= c - 'a' + 10
-		case c >= 'A' && c <= 'F':
-			v |= c - 'A' + 10
-		default:
-			return 0, nil
+// BuildLines groups text spans into lines and reconstructs text. A line's Y
+// is the baseline of the text it is set in, its largest.
+func BuildLines(spans []TextSpan) []TextLine {
+	var lines []TextLine
+	for _, read := range readLines(spans) {
+		line := TextLine{Y: spans[read.main].Y, Spans: make([]TextSpan, 0, len(read.spans))}
+		var text strings.Builder
+		for _, p := range read.spans {
+			text.WriteString(p.gap)
+			text.WriteString(spans[p.span].Text)
+			line.Spans = append(line.Spans, spans[p.span])
+		}
+		line.Text = text.String()
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// glyphToString converts a PostScript glyph name to its Unicode string, by the
+// Adobe Glyph List's naming rules: what follows a period names a variant
+// (one.oldstyle), and underscores join the parts of a ligature (f_f_i). Each
+// part is a name in the list, uni and groups of four hex digits, or u and four
+// to six; a part that is none of these, such as g12 or .notdef, reads as
+// nothing.
+func glyphToString(name string) string {
+	base, _, _ := strings.Cut(name, ".")
+	var s strings.Builder
+	for _, part := range strings.Split(base, "_") {
+		s.WriteString(glyphPartToString(part))
+	}
+	return s.String()
+}
+
+func glyphPartToString(part string) string {
+	if r, ok := glyphMap[part]; ok {
+		return string(r)
+	}
+	if hex, ok := strings.CutPrefix(part, "uni"); ok && len(hex)%4 == 0 {
+		runes := make([]rune, 0, len(hex)/4)
+		for i := 0; i < len(hex); i += 4 {
+			r, ok := hexScalar(hex[i : i+4])
+			if !ok {
+				return ""
+			}
+			runes = append(runes, r)
+		}
+		return string(runes)
+	}
+	if hex, ok := strings.CutPrefix(part, "u"); ok && len(hex) >= 4 && len(hex) <= 6 {
+		if r, ok := hexScalar(hex); ok {
+			return string(r)
 		}
 	}
-	return v, nil
+	return ""
+}
+
+// hexScalar reads hex digits as a Unicode scalar value: never a surrogate.
+func hexScalar(hex string) (rune, bool) {
+	v, err := strconv.ParseUint(hex, 16, 32)
+	return rune(v), err == nil && utf8.ValidRune(rune(v))
 }
 
 // glyphMap is defined in glyphlist.go (generated from Adobe Glyph List).
-
-// winansiDecode converts a WinAnsiEncoding string to UTF-8.
-func winansiDecode(s string) string {
-	var buf strings.Builder
-	for _, b := range []byte(s) {
-		if r, ok := winansiMap[b]; ok {
-			buf.WriteRune(r)
-		} else {
-			buf.WriteByte(b)
-		}
-	}
-	return buf.String()
-}
-
-// WinAnsiEncoding special mappings (0x80-0x9F differ from Latin-1).
-var winansiMap = map[byte]rune{
-	0x80: '\u20AC', 0x82: '\u201A', 0x83: '\u0192', 0x84: '\u201E',
-	0x85: '\u2026', 0x86: '\u2020', 0x87: '\u2021', 0x88: '\u02C6',
-	0x89: '\u2030', 0x8A: '\u0160', 0x8B: '\u2039', 0x8C: '\u0152',
-	0x8E: '\u017D', 0x91: '\u2018', 0x92: '\u2019', 0x93: '\u201C',
-	0x94: '\u201D', 0x95: '\u2022', 0x96: '\u2013', 0x97: '\u2014',
-	0x98: '\u02DC', 0x99: '\u2122', 0x9A: '\u0161', 0x9B: '\u203A',
-	0x9C: '\u0153', 0x9E: '\u017E', 0x9F: '\u0178',
-}
 
 // parseCIDWidths parses a CIDFont /W array into a cid→width map.
 // Format: [ cid_start [w1 w2 ...] ] or [ cid_start cid_end w ]

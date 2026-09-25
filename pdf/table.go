@@ -26,6 +26,7 @@ const (
 	anchorContinuationFrac = 0.2  // min fraction of rows with an empty key column to treat as multi-line records
 	maxAnchorEmptyFrac     = 0.95 // above this, the key column is likely mis-detected, not a real anchor
 	recordShapeMajority    = 0.6  // min fraction one key-shape class must hold before non-record rows are filtered
+	blockGapRatio          = 1.4  // a gap this many line pitches wide separates blocks of records
 )
 
 // Table is a detected table with named columns and data rows.
@@ -104,6 +105,9 @@ type TableOpts struct {
 	// AnchorColumn names a column that signals the start of a new
 	// logical row. Consecutive rows where this column is empty are
 	// merged into the previous row that had a non-empty anchor.
+	// A gap wider than the table's line spacing separates records:
+	// rows across it do not merge, and in a block of rows holding a
+	// single anchor, the rows above the anchor join it.
 	// Applied after MergeGap. Case-insensitive.
 	AnchorColumn string
 
@@ -244,20 +248,22 @@ func FindTableAcrossPages(pages [][]TextSpan, opts *TableOpts) *Table {
 			}
 		}
 		var result *Table
-		for i, spans := range pages {
+		for _, spans := range pages {
 			t := FindTable(spans, opts)
-			if t == nil {
-				continue
-			}
-			// On pages after the first, collect continuation rows above the
-			// header (data that spills over from the previous page's section).
-			if i > 0 && result != nil {
-				preRows := collectPreHeaderData(spans, t.Columns, opts)
-				result.Rows = append(result.Rows, preRows...)
-			}
-			if result == nil {
+			switch {
+			case result == nil:
 				result = t
-			} else {
+			case t == nil:
+				// A page with no header continues the table only when its rows are
+				// keyed like the table's records; terms, signatures and other prose
+				// after the table are keyed by words.
+				rows := collectContinuation(spans, result.Columns, opts)
+				key := max(0, result.ColumnByName(opts.AnchorColumn))
+				if digitKeyed(result.Rows, key) && digitKeyed(rows, key) {
+					result.Rows = append(result.Rows, rows...)
+				}
+			default:
+				result.Rows = append(result.Rows, collectContinuation(spans, t.Columns, opts)...)
 				result.Rows = append(result.Rows, t.Rows...)
 			}
 		}
@@ -315,7 +321,8 @@ func autoTuneExtract(pages [][]TextSpan, headers []string, colOverrides []Column
 		cand.AnchorColumn = anchor
 		cand.MergeGap = 0
 		if t := FindTableAcrossPages(pages, cand); t != nil && len(t.Rows) > 0 {
-			return filterNonRecordRows(t, t.ColumnByName(anchor))
+			key := t.ColumnByName(anchor)
+			return filterNonRecordRows(dropTrailer(t, key), key)
 		}
 	}
 
@@ -393,20 +400,11 @@ func filterNonRecordRows(t *Table, keyCol int) *Table {
 	// and only when digit-keyed keys clearly dominate, so a digit-keyed record is
 	// never dropped. Alpha-keyed tables fall below the threshold and pass through
 	// unfiltered.
-	digit, total := 0, 0
-	for _, r := range t.Rows {
-		if v := keyCellText(r, keyCol); v != "" {
-			total++
-			if startsWithDigit(v) {
-				digit++
-			}
-		}
-	}
-	if total == 0 || float64(digit)/float64(total) < recordShapeMajority {
+	if !digitKeyed(t.Rows, keyCol) {
 		return t
 	}
 
-	kept := make([]Row, 0, digit)
+	var kept []Row
 	for _, r := range t.Rows {
 		if v := keyCellText(r, keyCol); v != "" && startsWithDigit(v) {
 			kept = append(kept, r)
@@ -415,6 +413,87 @@ func filterNonRecordRows(t *Table, keyCol int) *Table {
 	out := *t
 	out.Rows = kept
 	return &out
+}
+
+// dropTrailer cuts what follows a digit-keyed table: the rows after its last
+// record, when a gap wider than the table's line pitch on the same page sets
+// them apart. Terms and signatures after a quotation are keyed by words, and
+// so are the names after "3M" and "7-Eleven" in an alphabetical list; only the
+// gap tells the two apart, so the trailer is not cut by its shape alone. A
+// page break is no such gap: the list may simply go on over the page.
+func dropTrailer(t *Table, keyCol int) *Table {
+	last := -1
+	for i, r := range t.Rows {
+		if startsWithDigit(keyCellText(r, keyCol)) {
+			last = i
+		}
+	}
+	if last < 0 || last == len(t.Rows)-1 || !digitKeyed(t.Rows[:last+1], keyCol) {
+		return t
+	}
+
+	var gaps []float64
+	above := math.Inf(-1)
+	for _, r := range t.Rows {
+		for _, y := range lineYs(r) {
+			if above > y { // a line above y on the same page
+				gaps = append(gaps, above-y)
+			}
+			above = y
+		}
+	}
+	if len(gaps) == 0 {
+		return t
+	}
+	end, next := lineYs(t.Rows[last]), lineYs(t.Rows[last+1])
+	if len(end) == 0 || len(next) == 0 {
+		return t
+	}
+	if gap := end[len(end)-1] - next[0]; gap <= upperMedian(gaps)*blockGapRatio {
+		return t
+	}
+	out := *t
+	out.Rows = t.Rows[:last+1]
+	return &out
+}
+
+// lineYs lists the baselines of a row's lines, top down.
+func lineYs(r Row) []float64 {
+	var ys []float64
+	for _, c := range r.Cells {
+		for _, s := range c.Spans {
+			ys = append(ys, s.Y)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.Float64Slice(ys)))
+	var lines []float64
+	for _, y := range ys {
+		if len(lines) == 0 || lines[len(lines)-1]-y > defaultYTolerance {
+			lines = append(lines, y)
+		}
+	}
+	return lines
+}
+
+// median returns the upper median of xs, which must not be empty.
+func upperMedian(xs []float64) float64 {
+	sorted := append([]float64(nil), xs...)
+	sort.Float64s(sorted)
+	return sorted[len(sorted)/2]
+}
+
+// digitKeyed reports whether digit-leading keys dominate the rows' key column.
+func digitKeyed(rows []Row, keyCol int) bool {
+	digit, total := 0, 0
+	for _, r := range rows {
+		if v := keyCellText(r, keyCol); v != "" {
+			total++
+			if startsWithDigit(v) {
+				digit++
+			}
+		}
+	}
+	return total > 0 && float64(digit)/float64(total) >= recordShapeMajority
 }
 
 func keyCellText(r Row, col int) string {
@@ -782,13 +861,14 @@ func discoverColumnsForHeaders(pages [][]TextSpan, opts *TableOpts) []Column {
 	return remapColumnsToData(columns, allDataRows)
 }
 
-// collectPreHeaderData collects data rows above the first header on a page.
-// These are continuations from the previous page's last section that spill
-// over a page break.
-func collectPreHeaderData(spans []TextSpan, columns []Column, opts *TableOpts) []Row {
+// collectContinuation collects the rows that continue the previous page's
+// section: those above the page's first header, or the whole page when it
+// has no header, as happens mid-section in statements that repeat the header
+// per section rather than per page.
+func collectContinuation(spans []TextSpan, columns []Column, opts *TableOpts) []Row {
 	ph, ok := findPageHeaders(spans, opts)
-	if !ok || ph.hi == 0 {
-		return nil
+	if !ok {
+		return collectDataRows(groupRows(spans, opts.yTol()), columns, opts)
 	}
 	return collectDataRows(ph.rows[:ph.hi], columns, opts)
 }
@@ -914,7 +994,7 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 	rowGaps := make([][]float64, len(rows))
 	for i, row := range rows {
 		for j := 0; j < len(row.spans)-1; j++ {
-			endX := spanEndX(row.spans[j])
+			endX := row.spans[j].end()
 			startX := row.spans[j+1].X
 			if gap := startX - endX; gap > minGap {
 				rowGaps[i] = append(rowGaps[i], (endX+startX)/2)
@@ -1332,36 +1412,87 @@ func mergeByAnchorColumn(rows []Row, columns []Column, anchor string) []Row {
 		return rows
 	}
 
+	figures := figureColumns(rows, len(columns), ai)
 	var merged []Row
-	for _, row := range rows {
-		anchorText := ""
-		if ai < len(row.Cells) {
-			anchorText = row.Cells[ai].Text
-		}
-		if anchorText != "" || len(merged) == 0 {
-			merged = append(merged, row)
-		} else if isContinuationRow(row, ai) {
-			// Append continuation text into the previous row.
-			prev := &merged[len(merged)-1]
-			for ci := range prev.Cells {
-				if ci < len(row.Cells) && row.Cells[ci].Text != "" {
-					if prev.Cells[ci].Text != "" {
-						prev.Cells[ci].Text += " " + row.Cells[ci].Text
-					} else {
-						prev.Cells[ci].Text = row.Cells[ci].Text
-					}
-					prev.Cells[ci].Spans = append(prev.Cells[ci].Spans, row.Cells[ci].Spans...)
-				}
-			}
-		}
+	for _, block := range splitBlocks(rows) {
+		merged = append(merged, mergeBlock(block, ai, figures)...)
 	}
 	return merged
 }
 
+// splitBlocks cuts rows where the gap between two lines exceeds the table's
+// line pitch by blockGapRatio. A line belongs only to a record in its own
+// block: a page footer set well below the last record is not part of it.
+func splitBlocks(rows []Row) [][]Row {
+	if len(rows) < 2 {
+		return [][]Row{rows}
+	}
+	gaps := make([]float64, len(rows)-1)
+	for i := range gaps {
+		gaps[i] = rows[i].Y - rows[i+1].Y
+	}
+	limit := upperMedian(gaps) * blockGapRatio
+
+	var blocks [][]Row
+	start := 0
+	for i, g := range gaps {
+		if g > limit {
+			blocks = append(blocks, rows[start:i+1])
+			start = i + 1
+		}
+	}
+	return append(blocks, rows[start:])
+}
+
+// mergeBlock folds each line of a block into the record above it. A block
+// holding a single record is that record, so the lines above its anchor join
+// it too: some statements centre the date and amount on the record's
+// description. Lines that reach no record form a row of their own.
+func mergeBlock(block []Row, ai int, figures []bool) []Row {
+	anchors := 0
+	for _, row := range block {
+		if keyCellText(row, ai) != "" {
+			anchors++
+		}
+	}
+	var out []Row
+	for _, row := range block {
+		switch {
+		case keyCellText(row, ai) != "":
+			if anchors == 1 && len(out) == 1 {
+				absorbRow(&out[0], row)
+			} else {
+				out = append(out, row)
+			}
+		case !isContinuationRow(row, ai, figures):
+		case len(out) == 0:
+			out = append(out, row)
+		default:
+			absorbRow(&out[len(out)-1], row)
+		}
+	}
+	return out
+}
+
+func absorbRow(dst *Row, src Row) {
+	for ci := range dst.Cells {
+		if ci < len(src.Cells) && src.Cells[ci].Text != "" {
+			if dst.Cells[ci].Text != "" {
+				dst.Cells[ci].Text += " " + src.Cells[ci].Text
+			} else {
+				dst.Cells[ci].Text = src.Cells[ci].Text
+			}
+			dst.Cells[ci].Spans = append(dst.Cells[ci].Spans, src.Cells[ci].Spans...)
+		}
+	}
+}
+
 // isContinuationRow returns true if the row looks like the wrapped tail of the
-// record above: every cell it fills after the anchor holds text, and none holds
-// a bare number. A row carrying an amount is a record or a summary of its own —
-// merging one would run two figures into a single cell.
+// record above: it fills some cell after the anchor, and puts no number in a
+// figure column. A row carrying a figure is a record or a summary of its own,
+// and merging one would run two figures into a single cell. A number in a text
+// column is text: a value date or a reference number on a tail is part of the
+// record.
 //
 // Which columns wrap is a property of the document, so no single column can be
 // asked. A quotation laid out as Quantity | Product Code | Suppliers Code |
@@ -1369,19 +1500,42 @@ func mergeByAnchorColumn(rows []Row, columns []Column, anchor string) []Row {
 // column (the anchor's neighbour) dropped the tail of every wrapped cell in the
 // file: a supplier code came out as its first line ("XYZ-ECO-I302M-A-" for
 // XYZ-ECO-I302M-A-NB), with the rest of the description lost beside it.
-func isContinuationRow(row Row, anchorIdx int) bool {
+func isContinuationRow(row Row, anchorIdx int, figures []bool) bool {
 	text := false
 	for ci := anchorIdx + 1; ci < len(row.Cells); ci++ {
 		cell := row.Cells[ci].Text
 		if cell == "" {
 			continue
 		}
-		if isAllNumeric(cell) {
+		if figures[ci] && isAllNumeric(cell) {
 			return false
 		}
 		text = true
 	}
 	return text
+}
+
+// figureColumns marks the columns that the rows without an anchor fill with
+// numbers only. A column holding text on those rows (a description, a
+// reference that wraps onto words) holds numbers as text.
+func figureColumns(rows []Row, ncols, anchorIdx int) []bool {
+	numbers := make([]bool, ncols)
+	words := make([]bool, ncols)
+	for _, row := range rows {
+		if keyCellText(row, anchorIdx) != "" {
+			continue
+		}
+		for ci, c := range row.Cells {
+			if c.Text != "" {
+				numbers[ci] = numbers[ci] || isAllNumeric(c.Text)
+				words[ci] = words[ci] || !isAllNumeric(c.Text)
+			}
+		}
+	}
+	for ci := range numbers {
+		numbers[ci] = numbers[ci] && !words[ci]
+	}
+	return numbers
 }
 
 func isAllNumeric(s string) bool {
@@ -1418,13 +1572,6 @@ func mergeCloseRows(rows []tableRow, mergeGap float64) []tableRow {
 		}
 	}
 	return merged
-}
-
-func spanEndX(sp TextSpan) float64 {
-	if sp.EndX > sp.X {
-		return sp.EndX
-	}
-	return sp.X + float64(len([]rune(sp.Text)))*sp.FontSize*0.5
 }
 
 func cellTexts(cells []Cell) []string {

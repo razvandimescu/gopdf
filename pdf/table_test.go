@@ -3,6 +3,7 @@ package pdf
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -169,6 +170,45 @@ func TestFindTableAcrossPages(t *testing.T) {
 	if tbl.CellText(0, 0) != "a" || tbl.CellText(1, 0) != "d" {
 		t.Errorf("rows: [%q, %q], want [a, d]", tbl.CellText(0, 0), tbl.CellText(1, 0))
 	}
+}
+
+func TestFindTableAcrossPages_PageWithoutHeader(t *testing.T) {
+	// Statements repeat the header per section, not per page, so a page in
+	// the middle of a long section has rows and no header.
+	tbl := FindTableAcrossPages([][]TextSpan{datedPage(true, "01-04"), datedPage(false, "02-04")}, &TableOpts{
+		Headers: []string{"Date", "Amount"},
+	})
+	if tbl == nil {
+		t.Fatal("expected table")
+	}
+	if len(tbl.Rows) != 2 || tbl.CellText(1, 0) != "02-04" {
+		t.Errorf("got %d rows, want the page-2 row 02-04 after 01-04", len(tbl.Rows))
+	}
+}
+
+func TestFindTableAcrossPages_ProsePageWithoutHeader(t *testing.T) {
+	// Terms after the table also lack a header, but are keyed by words.
+	terms := []TextSpan{
+		makeSpan(50, 700, "Pricing:"),
+		makeSpan(150, 700, "All prices exclude VAT."),
+	}
+	tbl := FindTableAcrossPages([][]TextSpan{datedPage(true, "01-04"), terms}, &TableOpts{
+		Headers: []string{"Date", "Amount"},
+	})
+	if tbl == nil {
+		t.Fatal("expected table")
+	}
+	if len(tbl.Rows) != 1 {
+		t.Errorf("got %d rows, want only the 01-04 record", len(tbl.Rows))
+	}
+}
+
+func datedPage(header bool, date string) []TextSpan {
+	var spans []TextSpan
+	if header {
+		spans = append(spans, makeSpan(50, 720, "Date"), makeSpan(150, 720, "Amount"))
+	}
+	return append(spans, makeSpan(50, 700, date), makeSpan(150, 700, "10.00"))
 }
 
 // =====================================================================
@@ -984,9 +1024,40 @@ func TestIntegration_BCR_AutoTune(t *testing.T) {
 		t.Fatal("AutoTune returned nil on BCR")
 	}
 
-	// Records must be separated, not collapsed into the old ~70-row blob.
-	if len(tbl.Rows) < 150 {
-		t.Errorf("expected >= 150 rows after per-record separation, got %d", len(tbl.Rows))
+	// One row per transaction: 217 of them, 23 on page 7, which has no header.
+	if len(tbl.Rows) != 217 {
+		t.Errorf("expected 217 rows, one per transaction, got %d", len(tbl.Rows))
+	}
+
+	// Records carry their value date on a tail line of the reference column;
+	// a tail judged to be an amount is lost along with it.
+	valueDate := regexp.MustCompile(`^\d\d\.\d\d\.2025$`)
+	printed, extracted := 0, 0
+	for _, spans := range pages {
+		for _, s := range spans {
+			if valueDate.MatchString(s.Text) {
+				printed++
+			}
+		}
+	}
+	for ri := range tbl.Rows {
+		for _, w := range strings.Fields(tbl.CellText(ri, 2)) {
+			if valueDate.MatchString(w) {
+				extracted++
+			}
+		}
+	}
+	if extracted != printed {
+		t.Errorf("value dates: %d in the table, %d on the pages", extracted, printed)
+	}
+
+	// Each page ends in "Pagina N din 15", set apart from the last record.
+	for ri, r := range tbl.Rows {
+		for _, c := range r.Cells {
+			if strings.Contains(c.Text, "Pagina") {
+				t.Errorf("row %d holds the page footer: %q", ri, c.Text)
+			}
+		}
 	}
 
 	// Non-record rows (repeated headers, section labels, footer prose) must be
@@ -1081,6 +1152,14 @@ func TestIntegration_AllQuotationPDFs(t *testing.T) {
 			}
 			if len(tbl.Rows) == 0 {
 				t.Error("quotation table has 0 data rows")
+			}
+
+			// Items are keyed by quantity; the terms that follow the table, by words.
+			auto := FindTableAcrossPages(allPageSpans(doc), &TableOpts{AutoTune: true})
+			for ri := range auto.Rows {
+				if key := auto.CellText(ri, 0); !startsWithDigit(key) {
+					t.Errorf("row %d is not an item: %q", ri, key)
+				}
 			}
 
 			for ri, row := range tbl.Rows {
@@ -1303,5 +1382,181 @@ func TestMergeByAnchorColumn_AmountRowIsNotATail(t *testing.T) {
 	}
 	if got := tbl.CellByName(0, "Description"); got != "Payment to ACME Corp" {
 		t.Errorf("Description = %q, want the text tail merged", got)
+	}
+}
+
+func TestMergeByAnchorColumn_IntegerAmountRowIsNotATail(t *testing.T) {
+	// Amounts need not carry decimals. What marks this one is its column,
+	// which holds only numbers.
+	spans := []TextSpan{
+		makeSpan(50, 700, "Date"),
+		makeSpan(150, 700, "Description"),
+		makeSpan(450, 700, "Amount"),
+		makeSpan(50, 680, "Jan 05"),
+		makeSpan(150, 680, "Payment"),
+		makeSpan(450, 680, "100"),
+		makeSpan(150, 668, "Total"),
+		makeSpan(450, 668, "100"),
+	}
+
+	tbl := FindTableAcrossPages([][]TextSpan{spans}, &TableOpts{
+		Headers:      []string{"Description", "Amount"},
+		AnchorColumn: "Date",
+	})
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	if got := tbl.CellByName(0, "Amount"); got != "100" {
+		t.Errorf("Amount = %q, want %q — the total was merged in", got, "100")
+	}
+}
+
+func TestMergeByAnchorColumn_DateIsNotAnAmount(t *testing.T) {
+	// A statement's tail can carry the value date beside the rest of the
+	// description. A date is digits and separators, but the reference column
+	// it sits in also wraps onto words, so it is text, not a figure; treating
+	// it as a figure lost the whole line. (In a column whose tails are only
+	// ever numbers, a date cannot be told from an amount, and is refused.)
+	spans := []TextSpan{
+		makeSpan(50, 700, "Date"),
+		makeSpan(150, 700, "Description"),
+		makeSpan(350, 700, "Reference"),
+		makeSpan(450, 700, "Debit"),
+		makeSpan(50, 680, "01-04-2025"),
+		makeSpan(150, 680, "Payment to"),
+		makeSpan(350, 680, "2025040151601958"),
+		makeSpan(450, 680, "400,00"),
+		makeSpan(350, 672, "Ordin de plata"),
+		makeSpan(150, 664, "ACME Corp"),
+		makeSpan(350, 664, "01.04.2025"),
+	}
+
+	tbl := FindTableAcrossPages([][]TextSpan{spans}, &TableOpts{
+		Headers:      []string{"Description", "Debit"},
+		AnchorColumn: "Date",
+	})
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	if got := tbl.CellByName(0, "Description"); got != "Payment to ACME Corp" {
+		t.Errorf("Description = %q, want the tail merged", got)
+	}
+	if got := tbl.CellByName(0, "Reference"); got != "2025040151601958 Ordin de plata 01.04.2025" {
+		t.Errorf("Reference = %q, want the value date appended", got)
+	}
+}
+
+func TestMergeByAnchorColumn_FooterIsNotATail(t *testing.T) {
+	// A page footer set below the last record belongs to no record. Its gap is
+	// what tells it apart: half a line more than the table's line pitch.
+	spans := []TextSpan{
+		makeSpan(50, 700, "Date"),
+		makeSpan(150, 700, "Description"),
+		makeSpan(450, 700, "Debit"),
+		makeSpan(50, 680, "01-04-2025"),
+		makeSpan(150, 680, "Payment to"),
+		makeSpan(450, 680, "400,00"),
+		makeSpan(150, 672, "ACME Corp"),
+		makeSpan(50, 664, "02-04-2025"),
+		makeSpan(150, 664, "Fee for"),
+		makeSpan(450, 664, "0,51"),
+		makeSpan(150, 656, "transfer"),
+		makeSpan(270, 644, "Pagina 7 din 15"),
+	}
+
+	tbl := FindTableAcrossPages([][]TextSpan{spans}, &TableOpts{
+		Headers:      []string{"Description", "Debit"},
+		AnchorColumn: "Date",
+	})
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	if got := tbl.CellByName(1, "Description"); got != "Fee for transfer" {
+		t.Errorf("Description = %q, want the footer kept out of the record", got)
+	}
+}
+
+func TestMergeByAnchorColumn_LinesAboveTheAnchor(t *testing.T) {
+	// Some statements centre the date and amount on the record's description,
+	// and set records apart by a gap. Each block of lines is one record, so the
+	// lines above its date belong to it, not to the record before.
+	spans := []TextSpan{
+		makeSpan(50, 700, "Date"),
+		makeSpan(150, 700, "Description"),
+		makeSpan(450, 700, "Debit"),
+		makeSpan(150, 680, "Payment 6005108396"),
+		makeSpan(50, 668, "05 ianuarie 2026"),
+		makeSpan(150, 668, "REF. 6005108396"),
+		makeSpan(450, 668, "262.30"),
+		makeSpan(150, 656, "ACME Corp"),
+		makeSpan(150, 636, "Payment 6005108397"),
+		makeSpan(50, 624, "06 ianuarie 2026"),
+		makeSpan(150, 624, "REF. 6005108397"),
+		makeSpan(450, 624, "198.00"),
+		makeSpan(150, 612, "Globex"),
+	}
+
+	tbl := FindTableAcrossPages([][]TextSpan{spans}, &TableOpts{
+		Headers:      []string{"Description", "Debit"},
+		AnchorColumn: "Date",
+	})
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	want := []string{
+		"Payment 6005108396 REF. 6005108396 ACME Corp",
+		"Payment 6005108397 REF. 6005108397 Globex",
+	}
+	if len(tbl.Rows) != len(want) {
+		t.Fatalf("got %d rows, want %d", len(tbl.Rows), len(want))
+	}
+	for i, w := range want {
+		if got := tbl.CellByName(i, "Description"); got != w {
+			t.Errorf("row %d Description = %q, want %q", i, got, w)
+		}
+	}
+}
+
+// keyedList lays out one-line rows keyed in column 0, dy apart, with extra
+// space before row gapAt.
+func keyedList(keys []string, dy float64, gapAt int) *Table {
+	cols := []Column{{Name: "Key", X: 50}, {Name: "Text", X: 150}}
+	t := &Table{Columns: cols}
+	y := 680.0
+	for i, k := range keys {
+		if i == gapAt {
+			y -= 3 * dy
+		}
+		key, text := makeSpan(50, y, k), makeSpan(150, y, "details")
+		t.Rows = append(t.Rows, Row{Y: y, Cells: []Cell{
+			{Column: 0, Text: k, Spans: []TextSpan{key}},
+			{Column: 1, Text: "details", Spans: []TextSpan{text}},
+		}})
+		y -= dy
+	}
+	return t
+}
+
+func TestDropTrailer_TermsAfterTheTable(t *testing.T) {
+	tbl := keyedList([]string{"2.00", "1.00", "Quote Expiry:", "Pricing:", "Vesting:"}, 12, 2)
+	if got := dropTrailer(tbl, 0); len(got.Rows) != 2 {
+		t.Errorf("got %d rows, want the 2 items without the terms", len(got.Rows))
+	}
+}
+
+func TestDropTrailer_KeepsAnAlphabeticalList(t *testing.T) {
+	// Digits sort first, so the names after "3M" and "7-Eleven" are keyed by
+	// words too. No gap sets them apart, so they are the rest of the table.
+	tbl := keyedList([]string{"3M", "7-Eleven", "Acme", "Globex", "Initech", "Umbrella"}, 12, -1)
+	if got := dropTrailer(tbl, 0); len(got.Rows) != 6 {
+		t.Errorf("got %d rows, want all 6", len(got.Rows))
+	}
+}
+
+func TestDropTrailer_KeepsAListOverAPageBreak(t *testing.T) {
+	tbl := keyedList([]string{"3M", "7-Eleven"}, 12, -1)
+	tbl.Rows = append(tbl.Rows, keyedList([]string{"Acme", "Globex", "Initech", "Umbrella"}, 12, -1).Rows...)
+	if got := dropTrailer(tbl, 0); len(got.Rows) != 6 {
+		t.Errorf("got %d rows, want all 6", len(got.Rows))
 	}
 }

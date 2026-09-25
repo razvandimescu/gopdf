@@ -266,28 +266,27 @@ func TestPaethPredictor(t *testing.T) {
 	}
 }
 
-func TestDecodeActualText(t *testing.T) {
-	if decodeActualText("hello") != "hello" {
-		t.Error("plain text passthrough failed")
-	}
-	utf16 := string([]byte{0xFE, 0xFF, 0x00, 0x41, 0x00, 0x42})
-	if decodeActualText(utf16) != "AB" {
-		t.Errorf("UTF-16BE: got %q, want AB", decodeActualText(utf16))
-	}
-}
-
+// Glyph names follow the Adobe Glyph List's rules; a part they cannot read
+// reads as nothing, never as the name itself.
 func TestGlyphToString(t *testing.T) {
-	if glyphToString("space") != " " {
-		t.Errorf("space glyph: got %q", glyphToString("space"))
-	}
-	if glyphToString("uni0041") != "A" {
-		t.Errorf("uni0041: got %q", glyphToString("uni0041"))
-	}
-	if glyphToString("X") != "X" {
-		t.Errorf("single char: got %q", glyphToString("X"))
-	}
-	if glyphToString("unknownglyph") != "unknownglyph" {
-		t.Errorf("unknown: got %q", glyphToString("unknownglyph"))
+	for name, want := range map[string]string{
+		"space":        " ",
+		"X":            "X",
+		"uni0041":      "A",
+		"f_f_i":        "ffi",
+		"one.oldstyle": "1",
+		"uni00660069":  "fi",
+		"u1F600":       "\U0001F600",
+		"f_g12":        "f",
+		"g12":          "",
+		".notdef":      "",
+		"uniD835":      "",
+		"uni00410":     "",
+		"uni0041D835":  "",
+	} {
+		if got := glyphToString(name); got != want {
+			t.Errorf("%s: got %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -379,11 +378,11 @@ func TestBuildLines_Spacing(t *testing.T) {
 // every span after it on the line reads as one long gap. Redaction shares this
 // estimate, so both views of a page have to agree on where text ends.
 func TestSpanEndFallsBackToWidth(t *testing.T) {
-	if got := spanEnd(10, 50, 12, "Hello"); got != 50 {
+	if got := (TextSpan{X: 10, EndX: 50, FontSize: 12, Text: "Hello"}).end(); got != 50 {
 		t.Errorf("with an end of its own: got %v, want 50", got)
 	}
 	// Five characters at half an em of 12pt: 10 + 5*6.
-	if got := spanEnd(10, 0, 12, "Hello"); got != 40 {
+	if got := (TextSpan{X: 10, FontSize: 12, Text: "Hello"}).end(); got != 40 {
 		t.Errorf("without one: got %v, want 40", got)
 	}
 

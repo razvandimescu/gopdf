@@ -523,6 +523,8 @@ What removal reaches, and what it leaves alone:
 |---|---|
 | Page content stream glyphs | Yes |
 | Text inside Form XObjects | Yes |
+| Replacement text (ActualText, Alt, E) of marked content whose glyphs are removed | Yes; a named property list keeps its entry in the resources, which the section stops naming |
+| Replacement text in the structure tree of a tagged PDF | No |
 | Image XObjects | No |
 | Annotation text and appearance streams | No |
 | AcroForm / XFA field values | No |
@@ -589,7 +591,7 @@ Full reference on [pkg.go.dev](https://pkg.go.dev/github.com/razvandimescu/gopdf
 type TextSpan struct {
     X, Y     float64 // position on page
     EndX     float64 // X position after this span
-    FontSize float64
+    FontSize float64 // em height as drawn on the page, not the Tf operand
     Font     string
     Text     string
 }
@@ -638,13 +640,12 @@ type Rect struct {
 | Category | Details |
 |---|---|
 | **PDF versions** | 1.0–1.7, including xref streams (1.5+) and compressed object streams |
-| **Text encodings** | ToUnicode CMaps (bfchar + bfrange), WinAnsi, MacRoman, encoding differences, Adobe Glyph List (4200 names) |
+| **Text encodings** | ToUnicode CMaps (bfchar + bfrange), WinAnsi, MacRoman, Standard, encoding differences, Adobe Glyph List (4200 names) |
 | **Font types** | Type1, TrueType, CIDFont/Type0 composite fonts, standard 14 fonts with built-in width tables |
 | **Compression** | FlateDecode, LZWDecode, ASCII85Decode, ASCIIHexDecode, PNG predictors, filter chains |
 | **Page features** | Resource inheritance from page tree, rotation (0/90/180/270), MediaBox/CropBox |
 | **Content streams** | All text operators (BT/ET/Tf/Tm/Td/TD/T\*/TJ/Tj/'/"), graphics state stack (q/Q), CTM (cm) |
 | **XObjects** | Recursive text extraction from Form XObjects via Do operator |
-| **Marked content** | ActualText extraction (BMC/BDC/EMC) with UTF-16BE support |
 | **Encryption** | Standard security handler: RC4 40/128-bit (R2/R3), AES-128 (R4), AES-256 (R5/R6), crypt filters, /EncryptMetadata |
 | **Structure** | Linearized PDFs, incremental updates, indirect Length references |
 

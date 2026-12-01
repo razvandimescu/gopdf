@@ -166,8 +166,8 @@ func TestIntegration_RecoverOutlinedRFQ(t *testing.T) {
 		t.Errorf("report: %d glyphs in %d shapes, %d rejected, %d unlabelled shapes; want 3703 in %d, none rejected or unlabelled",
 			report.Glyphs, report.Shapes, report.Rejected, len(report.Unlabeled), len(labels))
 	}
-	if placed+len(report.Omitted) != report.Glyphs {
-		t.Errorf("%d placed + %d omitted != %d glyphs", placed, len(report.Omitted), report.Glyphs)
+	if placed != report.Glyphs {
+		t.Errorf("%d placed != %d glyphs", placed, report.Glyphs)
 	}
 	if report.SpacingFallback {
 		t.Error("spacing fell back to local gaps; E2 found a clear valley")
@@ -183,14 +183,14 @@ func TestIntegration_RecoverOutlinedRFQ(t *testing.T) {
 			unmatched = append(unmatched, s)
 		}
 	}
-	t.Logf("coverage %.1f%% of %d placed; fallback %d, omitted %d, guessed %d",
-		100*float64(matched)/float64(placed), placed, len(report.FallbackPlaced), len(report.Omitted), len(report.Guessed))
+	t.Logf("coverage %.1f%% of %d placed; fallback %d, guessed %d",
+		100*float64(matched)/float64(placed), placed, len(report.FallbackPlaced), len(report.Guessed))
 	// Each unmatched run is explained: two cells 1.3 em apart merged into one
 	// run (the unresolved cell boundary), a word the page breaks across lines,
 	// and a reference spelling error.
 	explained := []string{"Breastfeedi331/01", "ng/lnfant", "GlosswhitefinishwithSmartGuardanti-microbialHydrophylicglaze"}
-	if len(report.Omitted) != 0 || !reflect.DeepEqual(unmatched, explained) {
-		t.Errorf("%d omitted, unmatched runs %q; want none omitted, and only %q", len(report.Omitted), unmatched, explained)
+	if !reflect.DeepEqual(unmatched, explained) {
+		t.Errorf("unmatched runs %q, want only %q", unmatched, explained)
 	}
 
 	// Look-alikes, unfolded. The words case cannot decide are Title-case words

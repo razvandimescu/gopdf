@@ -166,9 +166,8 @@ func TestRecoverOutlinesReadsText(t *testing.T) {
 	if text != want {
 		t.Errorf("recovered\n%s\nwant\n%s", text, want)
 	}
-	if report.Glyphs != len(glyphs) || report.Shapes != len([]rune(synthAlphabet)) ||
-		len(report.Omitted) != 0 || report.SpacingFallback {
-		t.Errorf("report %+v: want %d glyphs in %d shapes, none omitted, fitted spacing",
+	if report.Glyphs != len(glyphs) || report.Shapes != len([]rune(synthAlphabet)) || report.SpacingFallback {
+		t.Errorf("report %+v: want %d glyphs in %d shapes, fitted spacing",
 			report, len(glyphs), len([]rune(synthAlphabet)))
 	}
 	// The hyphen, the two commas and the apostrophe are too rare to learn an
@@ -220,9 +219,8 @@ func TestRecoverOutlinesTransfersOffsetsAcrossSizes(t *testing.T) {
 		t.Errorf("first line %q, want the heading PALE; text:\n%s", first, text)
 	}
 	// l is a bare rectangle, which transfers nothing: it joins by fallback.
-	if len(report.TransferPlaced) != 3 || len(report.Omitted) != 0 {
-		t.Errorf("%d transfer-placed, %d omitted; want p, a and e placed by transfer, none omitted",
-			len(report.TransferPlaced), len(report.Omitted))
+	if len(report.TransferPlaced) != 3 {
+		t.Errorf("%d transfer-placed; want p, a and e placed by transfer", len(report.TransferPlaced))
 	}
 	for _, s := range spans {
 		if s.Text == "PALE" && math.Abs(s.Y-790) > baselineTolerance {
@@ -423,7 +421,7 @@ func TestRecoverOutlinesFeedsTables(t *testing.T) {
 }
 
 func TestRecoverOutlinesAccountsForEveryGlyph(t *testing.T) {
-	// A stray hyphen far from any line has nowhere to go.
+	// A stray hyphen far from any line makes a line of its own.
 	doc := synthDoc(t, synthGlyphs(synthText), synthGlyph('-', 400, 300, false))
 	spans, report := recoverSpans(t, doc, func(ctx context.Context, shapes []glyphShape) (map[int]string, error) {
 		labels, _ := synthLabeller(ctx, shapes)
@@ -447,12 +445,11 @@ func TestRecoverOutlinesAccountsForEveryGlyph(t *testing.T) {
 		t.Errorf("rejected %d glyphs and left %v unlabelled; want %d rejected and one shape unlabelled",
 			report.Rejected, report.Unlabeled, strings.Count(all, "W"))
 	}
-	if len(report.Omitted) != 1 || report.Omitted[0].Box.X != 400 || report.Omitted[0].Page != 0 {
-		t.Errorf("omitted %+v, want the stray hyphen at x = 400", report.Omitted)
+	if !slices.ContainsFunc(spans, func(s TextSpan) bool { return s.Text == "-" && s.X == 400 }) {
+		t.Errorf("no span holds the stray hyphen at x = 400:\n%s", spansText(spans))
 	}
-	if placed+report.Rejected+unlabeled+len(report.Omitted) != report.Glyphs {
-		t.Errorf("%d placed + %d rejected + %d unlabelled + %d omitted != %d glyphs",
-			placed, report.Rejected, unlabeled, len(report.Omitted), report.Glyphs)
+	if placed+report.Rejected+unlabeled != report.Glyphs {
+		t.Errorf("%d placed + %d rejected + %d unlabelled != %d glyphs", placed, report.Rejected, unlabeled, report.Glyphs)
 	}
 	if text := spansText(spans); strings.ContainsAny(text, "WK") {
 		t.Errorf("rejected or unlabelled glyphs reached the text:\n%s", text)

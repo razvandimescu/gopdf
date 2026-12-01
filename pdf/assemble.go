@@ -102,7 +102,7 @@ type assembly struct {
 }
 
 // assemble places glyphs, which are labelled and in page and paint order, and
-// fills in the report's Omitted, FallbackPlaced, TransferPlaced, Guessed and
+// fills in the report's FallbackPlaced, TransferPlaced, Rehomed, Guessed and
 // SpacingFallback.
 func assemble(numPages int, glyphs []*outlineGlyph, report *recoveryReport) assembly {
 	pages := make([][]*outlineGlyph, numPages)
@@ -122,7 +122,6 @@ func assemble(numPages int, glyphs []*outlineGlyph, report *recoveryReport) asse
 		report.FallbackPlaced = append(report.FallbackPlaced, occurrences(pl.fallback)...)
 		report.TransferPlaced = append(report.TransferPlaced, occurrences(pl.transferred)...)
 		report.Rehomed = append(report.Rehomed, occurrences(pl.rehomed)...)
-		report.Omitted = append(report.Omitted, occurrences(pl.omitted)...)
 		for _, l := range pl.lines {
 			a.runs = append(a.runs, runsOf(l)...)
 		}
@@ -379,10 +378,10 @@ func transferOffsets(glyphs []*outlineGlyph, own map[int]float64) map[int]transf
 type transfer struct{ off, tolerance float64 }
 
 // placement is one page's lines, anchored first, then inferred in order of
-// creation, and the glyphs placed by inference or not at all.
+// creation, and the glyphs placed by inference.
 type placement struct {
-	lines                                   []*line
-	fallback, transferred, rehomed, omitted []*outlineGlyph
+	lines                          []*line
+	fallback, transferred, rehomed []*outlineGlyph
 }
 
 // place puts one page's glyphs on lines in two deterministic passes.
@@ -393,24 +392,16 @@ type placement struct {
 // the inferred lines only one shape predicts. Horizontal proximity only
 // breaks ties between anchored lines; it never excludes one. Pass 2 places
 // the rest against the lines as pass 1 left them, so fallback glyphs never
-// attract each other and their order does not matter. Re-homing then runs a
-// second time: a glyph whose right-hand neighbour has no offset of its own
-// gains members on both sides only once pass 2 has placed that neighbour.
+// attract each other and their order does not matter. Those near no line, such
+// as a lone digit in a column of its own, go to the line whose baseline their
+// bottom is on, then beside the glyphs placed before them, else to a line of
+// their own. Re-homing then runs a second time: a glyph whose right-hand
+// neighbour has no offset of its own gains members on both sides only once
+// pass 2 has placed that neighbour.
 func place(gs []*outlineGlyph, anchors []*line, own learned, moved map[int]transfer) (pl placement) {
-	var pending []*outlineGlyph
+	var pending, alone []*outlineGlyph
 	var inferredLines []*line
-	for _, g := range gs {
-		off, ok := own.offset[g.shape]
-		tol := baselineTolerance
-		if t, moves := moved[g.shape]; !ok && moves {
-			off, tol, ok = t.off, t.tolerance, true
-			pl.transferred = append(pl.transferred, g)
-		}
-		if !ok {
-			pending = append(pending, g)
-			continue
-		}
-		yb := g.y0 + off
+	level := func(g *outlineGlyph, yb, tol float64) *line {
 		var best *line
 		bestD := math.Inf(1)
 		for _, a := range anchors {
@@ -423,21 +414,34 @@ func place(gs []*outlineGlyph, anchors []*line, own learned, moved map[int]trans
 		if best == nil {
 			for _, l := range inferredLines {
 				if math.Abs(l.y-yb) <= tol {
-					best = l
-					break
+					return l
 				}
 			}
 		}
-		if best == nil {
-			best = &line{y: yb}
-			inferredLines = append(inferredLines, best)
+		return best
+	}
+	put := func(g *outlineGlyph, l *line, yb float64) {
+		if l == nil {
+			l = &line{y: yb, em: emOf([]*outlineGlyph{g})}
+			inferredLines = append(inferredLines, l)
 		}
-		best.glyphs = append(best.glyphs, g)
+		l.glyphs = append(l.glyphs, g)
+	}
+	for _, g := range gs {
+		off, ok := own.offset[g.shape]
+		tol := baselineTolerance
+		if t, moves := moved[g.shape]; !ok && moves {
+			off, tol, ok = t.off, t.tolerance, true
+			pl.transferred = append(pl.transferred, g)
+		}
+		if !ok {
+			pending = append(pending, g)
+			continue
+		}
+		put(g, level(g, g.y0+off, tol), g.y0+off)
 	}
 	inferredLines = dissolvePhantoms(inferredLines, anchors, own.taught, &pl, &pending)
 
-	// Snapshot the targets. Their member slices keep their pass-1 length while
-	// pass 2 appends to the lines.
 	type target struct {
 		line    *line
 		members []*outlineGlyph
@@ -445,15 +449,17 @@ func place(gs []*outlineGlyph, anchors []*line, own learned, moved map[int]trans
 	for _, l := range inferredLines {
 		l.em = emOf(l.glyphs)
 	}
-	var targets []target
-	for _, l := range slices.Concat(anchors, inferredLines) {
-		targets = append(targets, target{l, l.members()})
+	snapshot := func() (targets []target) {
+		for _, l := range slices.Concat(anchors, inferredLines) {
+			targets = append(targets, target{l, l.members()})
+		}
+		return targets
 	}
 	type candidate struct {
 		line *line
 		d, h float64
 	}
-	for _, g := range pending {
+	beside := func(g *outlineGlyph, targets []target) *line {
 		var near []candidate
 		closest := math.Inf(1)
 		for _, t := range targets {
@@ -473,13 +479,20 @@ func place(gs []*outlineGlyph, anchors []*line, own learned, moved map[int]trans
 				best, bestH = c.line, c.h
 			}
 		}
-		if best == nil {
-			pl.omitted = append(pl.omitted, g)
-			continue
-		}
-		best.glyphs = append(best.glyphs, g)
-		pl.fallback = append(pl.fallback, g)
+		return best
 	}
+	targets := snapshot()
+	for _, g := range pending {
+		if l := cmp.Or(beside(g, targets), level(g, g.y0, baselineTolerance)); l != nil {
+			l.glyphs = append(l.glyphs, g)
+		} else {
+			alone = append(alone, g)
+		}
+	}
+	for _, g := range alone {
+		put(g, beside(g, snapshot()), g.y0)
+	}
+	pl.fallback = pending
 
 	inferredLines = dissolvePhantoms(inferredLines, anchors, own.taught, &pl, nil)
 

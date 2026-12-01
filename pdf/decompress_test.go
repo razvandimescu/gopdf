@@ -52,6 +52,26 @@ func TestDecompressTruncatedBeforeAnyBlock(t *testing.T) {
 	}
 }
 
+// An image's pixels can be a thousand times its size in the file, and no reader
+// needs them: they stay as the file holds them.
+func TestImageStreamsStayAsTheFileHoldsThem(t *testing.T) {
+	compressed, err := flateCompress(bytes.Repeat([]byte{255}, 3<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for subtype, want := range map[string]int{"Image": len(compressed), "Form": 3 << 20} {
+		doc := fmt.Sprintf("1 0 obj\n<< /Subtype /%s /Filter /FlateDecode /Length %d >>\nstream\n%s\nendstream\nendobj\n", subtype, len(compressed), compressed)
+		r := &Reader{data: []byte(doc)}
+		obj, err := r.parseObjectAt(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := obj.(*Stream); len(s.Data) != want || !bytes.Equal(s.Raw, compressed) {
+			t.Errorf("%s: %d bytes, %d raw; want %d and %d", subtype, len(s.Data), len(s.Raw), want, len(compressed))
+		}
+	}
+}
+
 // Some producers write spaces between the stream keyword and its EOL. The data
 // starts after the EOL: starting at the space corrupts every filtered stream,
 // and a page drawn by one reads as empty.

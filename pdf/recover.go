@@ -20,16 +20,14 @@ type glyphShape struct {
 type glyphLabeler func(ctx context.Context, shapes []glyphShape) (map[int]string, error)
 
 // recoveryReport accounts for every glyph computeRecovery found:
-// Glyphs = placed + Rejected + the Count of each Unlabeled shape + len(Omitted),
-// where placed includes FallbackPlaced, TransferPlaced and Rehomed. A glyph
-// that could belong to two lines is decided by the fallback, and appears in
-// FallbackPlaced or Omitted.
+// Glyphs = placed + Rejected + the Count of each Unlabeled shape, where placed
+// includes FallbackPlaced, TransferPlaced and Rehomed. A glyph that could belong
+// to two lines is decided by the fallback, and appears in FallbackPlaced.
 type recoveryReport struct {
 	Glyphs, Shapes  int
 	Rejected        int            // glyphs whose shape was labelled "" (not text)
 	Unlabeled       []int          // shape IDs left without a label; their glyphs are omitted
-	Omitted         []glyphRef     // glyphs with no baseline in bounds; omitted from the text
-	FallbackPlaced  []glyphRef     // placed by the bounded fallback; included in the text
+	FallbackPlaced  []glyphRef     // placed on the line nearest, or near none, where their bottom puts them; included in the text
 	TransferPlaced  []glyphRef     // placed by an offset learned on the same outline at another size; included in the text
 	Rehomed         []glyphRef     // moved off a line only their own shape predicted, into the line whose text they sit in; included in the text
 	Guessed         []guessedGlyph // look-alikes decided by the letters around them; included in the text

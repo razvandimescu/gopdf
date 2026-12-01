@@ -40,6 +40,34 @@ func TestOffsetsNeedAnUnambiguousLine(t *testing.T) {
 	}
 }
 
+// A glyph near no line goes to the line whose baseline its bottom is on, however
+// far along it, then beside the stray glyphs placed before it, else to a line of
+// its own: a quantity stays on its row, and a date apart from all text in one piece.
+func TestStrayGlyphsKeepTheirRow(t *testing.T) {
+	var gs []*outlineGlyph
+	for _, x := range []float64{0, 20, 40, 60, 80} {
+		gs = append(gs, &outlineGlyph{x0: x, y0: 100, x1: x + 4.6, y1: 107, shape: 0, label: "H"})
+	}
+	stray := func(label string, shape int, x, y float64) *outlineGlyph {
+		g := &outlineGlyph{x0: x, y0: y, x1: x + 4, y1: y + 7.2, shape: shape, label: label}
+		gs = append(gs, g)
+		return g
+	}
+	open, six, shut := stray("(", 1, 395, 98), stray("6", 2, 400, 99.85), stray(")", 3, 405, 98)
+	three, slash, eight := stray("3", 4, 400, 93.85), stray("/", 5, 405, 92.7), stray("8", 6, 410, 93.85)
+
+	pl := place(gs, anchoredLines(gs), learned{}, nil)
+	if len(pl.lines) != 2 || pl.lines[1].y != 93.85 {
+		t.Fatalf("got %d lines; want the row, and one at 93.85", len(pl.lines))
+	}
+	if !slices.Equal(pl.lines[0].glyphs[5:], []*outlineGlyph{six, open, shut}) || !slices.Equal(pl.lines[1].glyphs, []*outlineGlyph{three, slash, eight}) {
+		t.Errorf("the lines hold %d and %d glyphs; want (6) on the row and 3/8 below it", len(pl.lines[0].glyphs), len(pl.lines[1].glyphs))
+	}
+	if !slices.Equal(pl.fallback[5:], []*outlineGlyph{open, six, shut, three, slash, eight}) {
+		t.Errorf("%d glyphs placed by the fallback", len(pl.fallback))
+	}
+}
+
 // A fallback glyph may join a line within reach of any glyph known to be on
 // it: its seeds as well as the glyphs pass 1 placed. Measuring from the
 // placed glyphs alone lost the end of a line whose placed glyphs clustered at
@@ -64,8 +92,8 @@ func TestFallbackReachesFromSeedsAndPlacedGlyphs(t *testing.T) {
 	// first placed glyph; nearPlaced is 16 pt from the second and 85 pt from
 	// any seed.
 	pl := place(gs, anchors, learned{offset: map[int]float64{1: 0.1}}, nil)
-	if len(pl.omitted) != 0 || len(pl.lines) != 1 {
-		t.Fatalf("got %d lines and omitted %v; want everything on the one line", len(pl.lines), pl.omitted)
+	if len(pl.lines) != 1 {
+		t.Fatalf("got %d lines; want everything on the one line", len(pl.lines))
 	}
 	for _, g := range []*outlineGlyph{nearSeed, nearPlaced} {
 		if !slices.Contains(pl.lines[0].glyphs, g) {

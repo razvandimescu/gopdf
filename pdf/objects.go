@@ -12,7 +12,8 @@ type Dict map[Name]any
 // Array is a PDF array.
 type Array []any
 
-// Stream is a PDF stream object (dictionary + decoded bytes).
+// Stream is a PDF stream object (dictionary + decoded bytes; an image's are left
+// as the file holds them).
 // Raw holds the original pre-filter bytes when available, so callers (e.g. merge)
 // can re-emit the stream verbatim with its source Filter/DecodeParms.
 type Stream struct {

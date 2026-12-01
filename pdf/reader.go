@@ -394,6 +394,9 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 	if r.streamIsEncrypted(d) {
 		raw = r.crypt.decrypt(raw, num, gen, r.crypt.streams)
 	}
+	if subtype, _ := d.Name("Subtype"); subtype == "Image" {
+		return raw, raw, nil
+	}
 
 	filters := filterNames(d)
 

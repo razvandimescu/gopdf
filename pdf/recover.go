@@ -3,6 +3,7 @@ package pdf
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // glyphShape is one distinct outline, standing for every glyph drawn with it.
@@ -87,6 +88,11 @@ func (d *Document) computeRecovery(ctx context.Context, label glyphLabeler) (ass
 	if err := ctx.Err(); err != nil {
 		return assembly{}, recoveryReport{}, err
 	}
+	return spellGlyphs(len(d.pages), glyphs, shapes, labels)
+}
+
+// spellGlyphs assembles the glyphs of the shapes that labels names.
+func spellGlyphs(numPages int, glyphs []*outlineGlyph, shapes []glyphShape, labels map[int]string) (assembly, recoveryReport, error) {
 	for id := range labels {
 		if id < 0 || id >= len(shapes) {
 			return assembly{}, recoveryReport{}, fmt.Errorf("pdf: label for unknown shape %d", id)
@@ -112,8 +118,7 @@ func (d *Document) computeRecovery(ctx context.Context, label glyphLabeler) (ass
 		g.label = l
 		text = append(text, g)
 	}
-	a := assemble(len(d.pages), text, &report)
-	return a, report, nil
+	return assemble(numPages, text, &report), report, nil
 }
 
 // outlineGlyph is one glyph candidate: where it was painted and which shape drew it.
@@ -133,14 +138,26 @@ func (g *outlineGlyph) occurrence() glyphRef {
 // outlineGlyphs returns every glyph candidate in the document, in page and
 // paint order, and the shapes they cluster into.
 func (d *Document) outlineGlyphs() ([]*outlineGlyph, []glyphShape, error) {
+	return d.outlineGlyphsOn(nil, func(int, []filledPath) bool { return true })
+}
+
+// outlineGlyphsOn is outlineGlyphs over the given pages, none meaning every
+// page, whose candidates keep accepts.
+func (d *Document) outlineGlyphsOn(pages []int, keep func(page int, cands []filledPath) bool) ([]*outlineGlyph, []glyphShape, error) {
 	var glyphs []*outlineGlyph
 	var cands []filledPath
 	for p, dict := range d.pages {
+		if len(pages) > 0 && !slices.Contains(pages, p) {
+			continue
+		}
 		fills, err := pageFills(dict, d.reader)
 		if err != nil {
 			return nil, nil, err
 		}
 		pageCands, index := glyphCandidates(fills)
+		if !keep(p, pageCands) {
+			continue
+		}
 		for k, f := range pageCands {
 			g := &outlineGlyph{page: p, index: index[k], fill: f}
 			g.x0, g.y0, g.x1, g.y1 = f.bounds()

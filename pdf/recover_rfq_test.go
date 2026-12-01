@@ -194,7 +194,7 @@ func TestIntegration_RecoverOutlinedRFQ(t *testing.T) {
 	}
 
 	// Look-alikes, unfolded. The words case cannot decide are Title-case words
-	// beginning with a rectangle, and the neighbour rule reads each I there as l.
+	// beginning with a rectangle, where the letter after it does.
 	chosen := map[[2]int]string{}
 	for _, g := range report.Guessed {
 		chosen[[2]int{g.Page, g.Index}] = g.Chosen
@@ -218,8 +218,8 @@ func TestIntegration_RecoverOutlinedRFQ(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ltemised", "ldeal", "ldeal", "ldeaISpec", "ltem"}; !slices.Equal(misread, want) {
-		t.Errorf("misread look-alikes %q, want only %q", misread, want)
+	if len(misread) != 0 {
+		t.Errorf("misread look-alikes %q, want none", misread)
 	}
 
 	scored, breaks, wholeDoc, heldOut := scoreBreaks(a, ref, doc.NumPages())

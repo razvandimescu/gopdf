@@ -128,6 +128,8 @@ func assemble(numPages int, glyphs []*outlineGlyph, report *recoveryReport) asse
 		}
 	}
 
+	settleCase(a.runs)
+
 	var all []wordGap
 	for _, r := range a.runs {
 		all = append(all, r.gaps()...)
@@ -770,6 +772,74 @@ func splitGaps(gaps []float64) (float64, bool) {
 	return 0, false
 }
 
+const (
+	// oneShapeCases are the letters whose capital is the small letter enlarged,
+	// so a labeller who sees the shape can only guess its case.
+	oneShapeCases = "cosvwxz"
+	smallChars    = "aemnru"                // as tall as a small letter of oneShapeCases
+	tallChars     = "ABDEFHIKLMNPRTYbdfhkl" // as tall as a capital
+	// caseMargin is how much taller than a small letter, or shorter than a
+	// capital, a letter is when the line has only one of the two to compare
+	// it with: half of what sets them apart.
+	caseMargin = 0.15
+)
+
+// settleCase decides the case of each shape labelled with a letter of
+// oneShapeCases by how tall it stands beside the other letters of its runs.
+func settleCase(runs []*run) {
+	capital := map[int]int{} // by shape: occurrences as tall as a capital, less those as a small letter
+	for _, r := range runs {
+		small, tall := r.heightOf(smallChars), r.heightOf(tallChars)
+		for _, g := range r.glyphs {
+			if !g.hasOneShape() || (small == 0 && tall == 0) {
+				continue
+			}
+			line := (small + tall) / 2
+			switch {
+			case tall == 0:
+				line = small * (1 + caseMargin)
+			case small == 0:
+				line = tall * (1 - caseMargin)
+			}
+			if g.y1-r.line.y > line {
+				capital[g.shape]++
+			} else {
+				capital[g.shape]--
+			}
+		}
+	}
+	for _, r := range runs {
+		for _, g := range r.glyphs {
+			switch {
+			case !g.hasOneShape():
+			case capital[g.shape] > 0:
+				g.label = strings.ToUpper(g.label)
+			case capital[g.shape] < 0:
+				g.label = strings.ToLower(g.label)
+			}
+		}
+	}
+}
+
+// heightOf is the median height over the baseline of the run's glyphs labelled
+// with one of chars, 0 when it has none.
+func (r *run) heightOf(chars string) float64 {
+	var tops []float64
+	for _, g := range r.glyphs {
+		if len(g.label) == 1 && strings.Contains(chars, g.label) && !g.isLookAlike() {
+			tops = append(tops, g.y1-r.line.y)
+		}
+	}
+	if len(tops) == 0 {
+		return 0
+	}
+	return median(tops)
+}
+
+func (g *outlineGlyph) hasOneShape() bool {
+	return len(g.label) == 1 && strings.Contains(oneShapeCases, strings.ToLower(g.label))
+}
+
 func splitWords(r *run) [][]*outlineGlyph {
 	var out [][]*outlineGlyph
 	start := 0
@@ -803,6 +873,9 @@ func wordSpan(w []*outlineGlyph, r *run, report *recoveryReport) TextSpan {
 			var by labelEvidence
 			label, by = lookAlike(w, i)
 			report.Guessed = append(report.Guessed, guessedGlyph{g.occurrence(), label, by})
+		case i == 0 && len(label) > 1 && strings.Trim(label, "l") == "" && len(w) > 1 && isLower(w[1]):
+			label = "I" + label[1:] // one fill drew the bars, and no word begins with ll
+			report.Guessed = append(report.Guessed, guessedGlyph{g.occurrence(), label, evidenceByNeighbour})
 		}
 		b.WriteString(label)
 	}
@@ -813,9 +886,10 @@ func wordSpan(w []*outlineGlyph, r *run, report *recoveryReport) TextSpan {
 // up to the nearest non-letter, other rectangles not counting. A capital after
 // the first letter and no lowercase make it I, as in INVOICE; a first capital
 // and only lowercase after make it l, as in Please. Anything else is left to
-// its neighbours, I beside a capital and otherwise l: a lowercase word, which
-// may be an identifier (myItem); mixed case (OpenAI); a rectangle that begins
-// its word (Ideal, lever) or stands alone.
+// its neighbours: before a lowercase letter it is l, as in AutoClean and lever,
+// but a first letter with a consonant after it is I, as in Item and Included,
+// since no l begins a word that way; otherwise it is I beside a capital unless
+// a lowercase letter comes before it, as in OpenAI and PanelSpec, and l.
 func lookAlike(w []*outlineGlyph, i int) (string, labelEvidence) {
 	isLetter := func(g *outlineGlyph) bool {
 		return g.isLookAlike() || strings.ToLower(g.label) != strings.ToUpper(g.label)
@@ -842,11 +916,23 @@ func lookAlike(w []*outlineGlyph, i int) (string, labelEvidence) {
 		return "I", evidenceByCase
 	case lower && !upper && isCapital(w[lo]):
 		return "l", evidenceByCase
-	case (i > 0 && isCapital(w[i-1])) || (i < len(w)-1 && isCapital(w[i+1])):
+	case i < hi && isLower(w[i+1]):
+		if i == 0 && !strings.ContainsRune("aeiouy", firstRune(w[i+1])) {
+			return "I", evidenceByNeighbour
+		}
+		return "l", evidenceByNeighbour
+	case (i > lo && isCapital(w[i-1])) || (i < hi && isCapital(w[i+1]) && !(i > lo && isLower(w[i-1]))):
 		return "I", evidenceByNeighbour
 	}
 	return "l", evidenceByNeighbour
 }
+
+func firstRune(g *outlineGlyph) rune {
+	c, _ := utf8.DecodeRuneInString(g.label)
+	return c
+}
+
+func isLower(g *outlineGlyph) bool { return unicode.IsLower(firstRune(g)) && !g.isLookAlike() }
 
 func isCapital(g *outlineGlyph) bool {
 	c, n := utf8.DecodeRuneInString(g.label)

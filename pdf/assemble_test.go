@@ -245,4 +245,9 @@ func TestLookAlikesByCase(t *testing.T) {
 			t.Errorf("%s: got %s by %v; its case must not decide it", word, got, by)
 		}
 	}
+	for _, word := range []string{"OpenAI", "InfoDesk", "PowerShell", "Ideal", "Itemised", "Included", "In", "lever", "lying", "light", "value", "AutoClean", "PanelSpec", "5.7lpm", "HDMI-Aa"} {
+		if got, _ := decide(word); got != word {
+			t.Errorf("%s: got %s by its neighbours", word, got)
+		}
+	}
 }

@@ -231,6 +231,23 @@ if hint.Possible() {
 
 It is a hint, not a verdict: a page of varied repeated symbols satisfies it too.
 
+`Document.Outlines` goes on to read such pages. A document repeats a few hundred
+shapes, and gopdf never says what they spell, so the caller names each one once.
+`NamingSheet` draws them in numbered cells, each in red between its neighbours,
+for a vision model or a person to name:
+
+```go
+outlines, err := doc.Outlines()             // ErrNoOutlines when no page looks outlined
+sheet, err := outlines.NamingSheet(1)       // a PDF to name the shapes from
+names := map[int]string{0: "e", 1: "ll"}    // one character, or the few one fill merged
+texts, err := outlines.Text(names)          // a text per page of outlines.Pages()
+```
+
+It is experimental: its placement and spacing rules were measured on one
+producer, Microsoft Print to PDF. The case of c, o, s, v, w, x and z, whose
+capitals are the same outline enlarged, is settled by height. The bars that l,
+I and | share are settled by the letters around them, which is a guess.
+
 ### Encrypted PDFs
 
 Files encrypted with an empty user password — the common case for emailed
@@ -372,6 +389,8 @@ gopdf tables invoice.pdf -format csv        # extract a table
 gopdf merge report.pdf scan.png -o out.pdf  # combine PDFs and images
 gopdf pages 1-2 report.pdf -o first-two.pdf # keep only some pages
 gopdf watermark -img logo.png in.pdf -o out.pdf
+gopdf outlines sheet printed.pdf -o sheet.pdf                  # shapes to name
+gopdf outlines text printed.pdf -names '{"0": "e", "1": "ll"}' # pages as JSON
 ```
 
 #### gopdf tables
@@ -658,7 +677,7 @@ type Rect struct {
   candidates whose headings read as fragments rather than words. A real table
   whose columns are named in one or two characters therefore needs `-headers`
   (or `TableOpts.Headers`) to be found.
-- **Text drawn as filled outlines is not extracted.** Some producers (virtual printers re-printing a PDF, "convert text to outlines") draw every glyph as a path, and such a page extracts as empty. `Page.OutlineHint` reports when a page's fills repeat like glyphs, so an empty result can be told apart from an empty page. It is a hint: repeated icons can trigger it too (see [Text drawn as outlines](#text-drawn-as-outlines)).
+- **Text drawn as filled outlines is read only with help.** Some producers (virtual printers re-printing a PDF, "convert text to outlines") draw every glyph as a path, and such a page extracts as empty. `Page.OutlineHint` reports when a page's fills repeat like glyphs, so an empty result can be told apart from an empty page, and `Document.Outlines` reads it once the caller has named its shapes. The hint is one: repeated icons can trigger it too (see [Text drawn as outlines](#text-drawn-as-outlines)).
 - No image extraction
 - **Images read as PNG, JPEG and GIF only** — what the standard library decodes. HEIC and AVIF need an HEVC or AV1 decoder, available only through CGo or copyleft code; WebP and TIFF would need `golang.org/x/image`. Neither fits a CGo-free MIT library with no dependencies. Unsupported formats are named in the error.
 - PDF creation supports standard 14 fonts only (no font embedding)
@@ -678,6 +697,9 @@ pdf/
   edit.go       Text search, text overlay, image overlay, visual redaction
   redact.go     Text removal: glyph-level content stream rewriting
   outline.go    Filled-path capture and clustering; OutlineHint
+  outlines.go   Outlines: the naming sheet and the pages' text
+  recover.go    Labelling outlined glyphs and reading their text
+  assemble.go   Labelled glyphs -> baselines, runs, words
   image.go      Image decoding (PNG/JPEG/GIF) → RGB + grayscale SMask streams
   creator.go    PDF creation from scratch (text, shapes, images, fonts)
   lexer.go      PDF byte stream tokenizer

@@ -449,7 +449,7 @@ func dropTrailer(t *Table, keyCol int) *Table {
 	if len(end) == 0 || len(next) == 0 {
 		return t
 	}
-	if gap := end[len(end)-1] - next[0]; gap <= median(gaps)*blockGapRatio {
+	if gap := end[len(end)-1] - next[0]; gap <= upperMedian(gaps)*blockGapRatio {
 		return t
 	}
 	out := *t
@@ -476,7 +476,7 @@ func lineYs(r Row) []float64 {
 }
 
 // median returns the upper median of xs, which must not be empty.
-func median(xs []float64) float64 {
+func upperMedian(xs []float64) float64 {
 	sorted := append([]float64(nil), xs...)
 	sort.Float64s(sorted)
 	return sorted[len(sorted)/2]
@@ -1431,7 +1431,7 @@ func splitBlocks(rows []Row) [][]Row {
 	for i := range gaps {
 		gaps[i] = rows[i].Y - rows[i+1].Y
 	}
-	limit := median(gaps) * blockGapRatio
+	limit := upperMedian(gaps) * blockGapRatio
 
 	var blocks [][]Row
 	start := 0

@@ -420,6 +420,75 @@ func TestRecoverOutlinesFeedsTables(t *testing.T) {
 	}
 }
 
+func synthGlyphWithSidebearings(c rune, x, y float64, translated bool) string {
+	return synthGlyph(c, x+0.1*float64(strings.IndexRune(synthAlphabet, c)%5-2), y, translated)
+}
+
+func outlinedText(t *testing.T, doc *Document, label glyphLabeler) string {
+	t.Helper()
+	o, err := doc.Outlines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := label(context.Background(), o.shapes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts, err := o.Text(names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return texts[0]
+}
+
+func TestRecoverOutlinesSpacesWordsBesideCellBackgrounds(t *testing.T) {
+	cellsAsBlocks := func(ctx context.Context, shapes []glyphShape) (map[int]string, error) {
+		labels, _ := synthLabeller(ctx, shapes)
+		for _, s := range shapes {
+			if s.Width > 20 {
+				labels[s.ID] = "█"
+			}
+		}
+		return labels, nil
+	}
+	for _, c := range []struct {
+		body     []string
+		fallback bool
+	}{
+		{synthText, false},
+		{[]string{"HEAD\tAREA", "OAK\tTEN", "ELK\tONE", "DEER\tTWO", "HARE\tNONE"}, true},
+	} {
+		lines := append(slices.Clone(c.body), "DETAILS lap\tH\tH\tH")
+		glyphs := synthGlyphsWith(lines, synthGlyphWithSidebearings)
+		titles := 740 - 20*float64(len(c.body))
+		for x := 140.0; x < 400; x += 100 {
+			glyphs = append(glyphs, fmt.Sprintf("%g %g 32 18 re f", x-20, titles-5))
+		}
+		doc := synthDoc(t, glyphs, "")
+		want := strings.ReplaceAll(strings.Join(c.body, "\n"), "’", "'") + "\nDETAILS lap\t█H\t█H\t█H"
+		if text := outlinedText(t, doc, cellsAsBlocks); text != want {
+			t.Errorf("recovered\n%s\nwant\n%s", text, want)
+		}
+		if _, report := recoverSpans(t, doc, cellsAsBlocks); report.SpacingFallback != c.fallback {
+			t.Errorf("spacing fallback %v, want %v", report.SpacingFallback, c.fallback)
+		}
+	}
+}
+
+func TestRecoverOutlinesKeepsWideSidebearingsInsideWords(t *testing.T) {
+	narrowK := func(c rune, x, y float64, translated bool) string {
+		if c == 'K' {
+			return fmt.Sprintf("q 0.5 0 0 1 %g %g cm %s Q", x, y, synthGlyph(c, 0, 0, false))
+		}
+		return synthGlyphWithSidebearings(c, x, y, translated)
+	}
+	lines := append(slices.Clone(synthText), "TAKE OAK EAR")
+	want := strings.ReplaceAll(strings.Join(lines, "\n"), "’", "'")
+	if text := outlinedText(t, synthDoc(t, synthGlyphsWith(lines, narrowK), ""), synthLabeller); text != want {
+		t.Errorf("recovered\n%s\nwant\n%s", text, want)
+	}
+}
+
 func TestRecoverOutlinesAccountsForEveryGlyph(t *testing.T) {
 	// A stray hyphen far from any line makes a line of its own.
 	doc := synthDoc(t, synthGlyphs(synthText), synthGlyph('-', 400, 300, false))

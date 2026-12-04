@@ -56,6 +56,7 @@ const (
 	// unsplitWordGap is the word-break threshold, in em, of the degraded mode
 	// when no split can be found at all; tuned on the measured document.
 	unsplitWordGap = 0.26
+	spaceTolerance = 0.2
 )
 
 // line is a baseline with the glyphs placed on it.
@@ -603,13 +604,16 @@ func fitSpacing(gaps []wordGap) spacing {
 	}
 
 	var ex []wordGap
-	nr, nl := map[int]int{}, map[int]int{}
 	for _, g := range gaps {
 		if g.v < sp.valley {
 			ex = append(ex, g)
-			nr[g.left]++
-			nl[g.right]++
 		}
+	}
+	ex = append(ex, wideLetterSpaces(gaps, sp.valley, ex)...)
+	nr, nl := map[int]int{}, map[int]int{}
+	for _, g := range ex {
+		nr[g.left]++
+		nl[g.right]++
 	}
 	var r map[int]float64
 	l := map[int]float64{}
@@ -624,6 +628,75 @@ func fitSpacing(gaps []wordGap) spacing {
 	}
 	sp.mr, sp.ml = median(values(sp.r)), median(values(sp.l))
 	return sp
+}
+
+func wideLetterSpaces(gaps []wordGap, valley float64, below []wordGap) []wordGap {
+	nr, nl := map[int]int{}, map[int]int{}
+	for _, g := range below {
+		nr[g.left]++
+		nl[g.right]++
+	}
+	type side struct {
+		shape  int
+		asLeft bool
+	}
+	partner := func(s side, g wordGap) int {
+		if s.asLeft {
+			return g.right
+		}
+		return g.left
+	}
+	var letterSpaces, wordSpaces []float64
+	sides := map[side][]int{}
+	for i, g := range gaps {
+		if overlaps(g.v) || g.v >= 1 {
+			continue
+		}
+		if g.v < valley {
+			letterSpaces = append(letterSpaces, g.v)
+		} else {
+			wordSpaces = append(wordSpaces, g.v)
+		}
+		if nr[g.left] < 3 {
+			sides[side{g.left, true}] = append(sides[side{g.left, true}], i)
+		}
+		if nl[g.right] < 3 {
+			sides[side{g.right, false}] = append(sides[side{g.right, false}], i)
+		}
+	}
+	space := median(wordSpaces) - median(letterSpaces)
+	wide := map[int]bool{}
+	for s, at := range sides {
+		if len(at) < 4 {
+			continue
+		}
+		slices.SortStableFunc(at, func(a, b int) int { return cmp.Compare(gaps[a].v, gaps[b].v) })
+		v := make([]float64, len(at))
+		for k, i := range at {
+			v[k] = gaps[i].v
+		}
+		k, _, _ := otsu(v)
+		near, far := at[:k], at[k:]
+		apartBySpace := math.Abs(median(v[k:])-median(v[:k])-space) <= spaceTolerance*space
+		samePair := slices.ContainsFunc(near, func(i int) bool {
+			return slices.ContainsFunc(far, func(j int) bool { return partner(s, gaps[i]) == partner(s, gaps[j]) })
+		})
+		if k < 3 || !apartBySpace || !samePair {
+			continue
+		}
+		for _, i := range near {
+			if gaps[i].v >= valley {
+				wide[i] = true
+			}
+		}
+	}
+	var out []wordGap
+	for i, g := range gaps {
+		if wide[i] {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // polish is one half-step of median polish: each shape's median residual.
@@ -681,10 +754,10 @@ func (sp spacing) isBreak(g wordGap) bool {
 // holds at most a fifth of the upper mode's bin and at least 30 gaps lie above
 // it; both criteria are provisional.
 func findValley(pool []float64) (centre float64, clear bool) {
-	if len(pool) < 2 {
+	v := slices.DeleteFunc(slices.Clone(pool), overlaps)
+	if len(v) < 2 {
 		return 0, false
 	}
-	v := slices.Clone(pool)
 	slices.Sort(v)
 	_, m0, m1 := otsu(v)
 	bins := map[int]int{}
@@ -714,6 +787,8 @@ func findValley(pool []float64) (centre float64, clear bool) {
 	}
 	return (float64(vb) + 0.5) * gapBin, float64(bins[vb]) <= 0.2*float64(upperMode) && upper >= 30
 }
+
+func overlaps(gap float64) bool { return gap < 0 }
 
 // otsu splits sorted values into v[:k] and v[k:] where the between-class
 // variance is largest, and returns the class means.
@@ -773,10 +848,10 @@ func localBreaks(runs []*run) {
 
 // splitGaps finds a threshold between two well-separated classes of gaps.
 func splitGaps(gaps []float64) (float64, bool) {
-	if len(gaps) < 4 {
+	v := slices.DeleteFunc(slices.Clone(gaps), overlaps)
+	if len(v) < 4 {
 		return 0, false
 	}
-	v := slices.Clone(gaps)
 	slices.Sort(v)
 	k, m0, m1 := otsu(v)
 	if v[k]-v[k-1] >= 0.05 && m1-m0 >= 0.1 && m1 >= 2*m0 {

@@ -341,6 +341,13 @@ func TestUnreadableContentIsReportedAlike(t *testing.T) {
 		w.WriteObject(ref, &Stream{Dict: Dict{"Filter": Name("FlateDecode"), "Length": 7}, Data: []byte("garbage")})
 		return ref
 	}
+	empty := func(dict Dict) func(w *Writer) any {
+		return func(w *Writer) any {
+			ref := w.AllocRef()
+			w.WriteObject(ref, &Stream{Dict: dict})
+			return ref
+		}
+	}
 	for _, c := range []struct {
 		name     string
 		contents func(w *Writer) any
@@ -355,6 +362,9 @@ func TestUnreadableContentIsReportedAlike(t *testing.T) {
 		}, true},
 		{"missing object", func(*Writer) any { return Ref{Num: 99} }, false},
 		{"null", func(*Writer) any { return nil }, false},
+		{"empty stream", empty(Dict{"Filter": Name("FlateDecode"), "Length": 0}), false},
+		{"empty stream without a length", empty(Dict{"Filter": Name("FlateDecode")}), false},
+		{"empty LZW stream", empty(Dict{"Filter": Name("LZWDecode"), "Length": 0}), false},
 	} {
 		data := buildRawPDF(t, func(w *Writer, pagesRef Ref) Dict {
 			return Dict{"Type": Name("Page"), "Parent": pagesRef, "MediaBox": Array{0, 0, 612, 792}, "Contents": c.contents(w)}

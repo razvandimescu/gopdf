@@ -386,6 +386,9 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 	}
 
 	raw := r.data[dataStart : dataStart+length]
+	if length == 0 {
+		return raw, raw, nil
+	}
 
 	// Decrypt before decoding: encryption is applied to the filtered bytes, so
 	// it is the outermost layer. Raw keeps the decrypted-but-still-filtered

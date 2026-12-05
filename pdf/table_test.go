@@ -398,6 +398,31 @@ func TestFindTables_ProseInColumnsIsNotATable(t *testing.T) {
 	}
 }
 
+func TestFindTables_SplitsBlocksWithDifferentColumns(t *testing.T) {
+	spans := gridRows(700, 14, []float64{50, 160, 330, 440},
+		[]string{"Company:", "Acme Ltd", "Contact:", "Jane Roe"},
+		[]string{"Account:", "A-17", "Phone:", "555-0100"},
+		[]string{"Date:", "2024-01-05", "Ref:", "PO-881"},
+	)
+	spans = append(spans, gridRows(640, 14, []float64{50, 90, 200, 360},
+		[]string{"Qty", "Product code", "Description", "Unit price"},
+		[]string{"2", "X-100", "Steel shelf bracket set", "4.50"},
+		[]string{"1", "X-200", "Hinge set", "7.25"},
+	)...)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 2 {
+		t.Fatalf("got %d tables, want the details block and the items apart", len(tables))
+	}
+	items := &tables[1]
+	if got := strings.Join(columnNames(items), "|"); got != "Qty|Product code|Description|Unit price" {
+		t.Errorf("item columns = %s", got)
+	}
+	if items.CellText(0, 2) != "Steel shelf bracket set" || items.CellText(0, 3) != "4.50" {
+		t.Errorf("first item = %q, %q; want the description and price apart", items.CellText(0, 2), items.CellText(0, 3))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================

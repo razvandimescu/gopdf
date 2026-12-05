@@ -1472,9 +1472,16 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 	corridors := traceCorridors(rows, opts.minGap())
 
 	score := make([]int, len(rows))
+	ends := make([]bool, len(rows)+1)
+	starts := make([]bool, len(rows)+1)
 	for _, c := range corridors {
-		for i := c.rows[0]; i <= c.rows[len(c.rows)-1]; i++ {
+		first, last := c.rows[0], c.rows[len(c.rows)-1]
+		for i := first; i <= last; i++ {
 			score[i]++
+		}
+		starts[first] = true
+		if c.blocked {
+			ends[last+1] = true
 		}
 	}
 
@@ -1488,8 +1495,12 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 		for end < len(rows) && score[end] >= minCols-1 {
 			end++
 		}
-		if end-start >= 2 {
-			t := buildTableFromRegion(rows[start:end], regionCuts(corridors, start, end), opts)
+		for _, part := range splitAtShifts(rows, start, end, func(i int) bool { return ends[i] && starts[i] }) {
+			if part[1]-part[0] < 2 {
+				continue
+			}
+			cuts := regionCuts(corridors, [2]int{start, end}, part)
+			t := buildTableFromRegion(rows[part[0]:part[1]], cuts, opts)
 			if t != nil && len(t.Columns) >= minCols {
 				tables = append(tables, *t)
 			}
@@ -1499,9 +1510,30 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 	return tables
 }
 
+func splitAtShifts(rows []tableRow, start, end int, shift func(int) bool) [][2]int {
+	if end-start < 3 {
+		return [][2]int{{start, end}}
+	}
+	pitches := make([]float64, 0, end-start-1)
+	for i := start + 1; i < end; i++ {
+		pitches = append(pitches, rows[i-1].y-rows[i].y)
+	}
+	limit := upperMedian(pitches) * blockGapRatio
+	var parts [][2]int
+	from := start
+	for i := start + 1; i < end; i++ {
+		if shift(i) && rows[i-1].y-rows[i].y > limit {
+			parts = append(parts, [2]int{from, i})
+			from = i
+		}
+	}
+	return append(parts, [2]int{from, end})
+}
+
 type corridor struct {
-	lo, hi float64
-	rows   []int
+	lo, hi  float64
+	rows    []int
+	blocked bool
 }
 
 func traceCorridors(rows []tableRow, minGap float64) []corridor {
@@ -1520,6 +1552,7 @@ func traceCorridors(rows []tableRow, minGap float64) []corridor {
 				c.rows = append(c.rows, i)
 			case c.hi <= left || c.lo >= right:
 			default:
+				c.blocked = true
 				done = append(done, c)
 				continue
 			}
@@ -1546,16 +1579,16 @@ func wideGaps(row tableRow, minGap float64) []corridor {
 	return gaps
 }
 
-func regionCuts(corridors []corridor, start, end int) []float64 {
+func regionCuts(corridors []corridor, region, part [2]int) []float64 {
 	var cuts []float64
 	for _, c := range corridors {
 		inside := 0
 		for _, r := range c.rows {
-			if r >= start && r < end {
+			if r >= region[0] && r < region[1] {
 				inside++
 			}
 		}
-		if inside >= minCorridorRows {
+		if inside >= minCorridorRows && c.rows[0] < part[1] && c.rows[len(c.rows)-1] >= part[0] {
 			cuts = append(cuts, (c.lo+c.hi)/2)
 		}
 	}

@@ -382,6 +382,22 @@ func TestFindTables_RotatedTextIsNotATable(t *testing.T) {
 	}
 }
 
+func TestFindTables_ProseInColumnsIsNotATable(t *testing.T) {
+	var rows [][]string
+	for i := 0; i < 6; i++ {
+		rows = append(rows, []string{
+			fmt.Sprintf("line %d of the left column", i),
+			fmt.Sprintf("and line %d runs on here", i),
+			fmt.Sprintf("while line %d ends it all", i),
+		})
+	}
+	spans := gridRows(700, 14, []float64{50, 230, 410}, rows...)
+
+	if tables := findTablesByGaps(spans, nil); len(tables) != 0 {
+		t.Errorf("three columns of prose gave %d tables, want 0", len(tables))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================

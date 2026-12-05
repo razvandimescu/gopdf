@@ -29,6 +29,7 @@ const (
 	recordShapeMajority    = 0.6  // min fraction one key-shape class must hold before non-record rows are filtered
 	blockGapRatio          = 1.4  // a gap this many line pitches wide separates blocks of records
 	minCorridorRows        = 3
+	proseCellWords         = 5
 )
 
 // Table is a detected table with named columns and data rows.
@@ -1597,10 +1598,28 @@ func buildTableFromRegion(rows []tableRow, cuts []float64, opts *TableOpts) *Tab
 	}
 
 	dataRows := collectDataRows(rows[1:], columns, opts)
-	if len(dataRows) == 0 {
+	if len(dataRows) == 0 || runningText(dataRows, len(columns)) {
 		return nil
 	}
 	return &Table{Columns: columns, Rows: dataRows}
+}
+
+func runningText(rows []Row, ncols int) bool {
+	for ci := 0; ci < ncols; ci++ {
+		long, filled := 0, 0
+		for _, r := range rows {
+			if text := r.Cells[ci].Text; text != "" {
+				filled++
+				if len(strings.Fields(text)) >= proseCellWords {
+					long++
+				}
+			}
+		}
+		if 2*long < filled {
+			return false
+		}
+	}
+	return true
 }
 
 // =====================================================================

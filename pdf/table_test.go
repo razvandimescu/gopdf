@@ -423,6 +423,28 @@ func TestFindTables_SplitsBlocksWithDifferentColumns(t *testing.T) {
 	}
 }
 
+func TestFindTables_TwoColumnLabelsAndFigures(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 250},
+		[]string{"Region", "Sales"},
+		[]string{"North", "1,204"},
+		[]string{"South", "987"},
+		[]string{"East", "1,530"},
+		[]string{"West", "$2.1M"},
+	)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Region|Sales" {
+		t.Errorf("columns = %s, want Region|Sales", got)
+	}
+	if len(tbl.Rows) != 4 || tbl.CellText(3, 1) != "$2.1M" {
+		t.Errorf("got %d rows, last sales %q; want 4 rows ending $2.1M", len(tbl.Rows), tbl.CellText(len(tbl.Rows)-1, 1))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================

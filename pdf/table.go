@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -70,7 +71,9 @@ type TableOpts struct {
 	YTolerance float64
 
 	// MinColumns is the minimum column count for auto-detection.
-	// Default: 3. Ignored when Headers is set.
+	// Default: 3; when unset, gap detection also finds two-column
+	// tables whose rows mostly pair a text label with a figure.
+	// Ignored when Headers is set.
 	MinColumns int
 
 	// RowFilter is called for each candidate data row. Return false
@@ -1470,7 +1473,15 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 	}
 	minCols := opts.minCols()
 	corridors := traceCorridors(rows, opts.minGap())
+	claimed := make([]bool, len(rows))
+	tables := gapTables(rows, corridors, claimed, minCols, opts, func(t *Table) bool { return len(t.Columns) >= minCols })
+	if opts == nil || opts.MinColumns <= 0 {
+		tables = append(tables, gapTables(rows, corridors, claimed, 2, opts, figuresBesideLabels)...)
+	}
+	return tables
+}
 
+func gapTables(rows []tableRow, corridors []corridor, claimed []bool, minCols int, opts *TableOpts, keep func(*Table) bool) []Table {
 	score := make([]int, len(rows))
 	ends := make([]bool, len(rows)+1)
 	starts := make([]bool, len(rows)+1)
@@ -1484,16 +1495,20 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 			ends[last+1] = true
 		}
 	}
+	eligible := func(i int) bool { return !claimed[i] && score[i] >= minCols-1 }
 
 	var tables []Table
 	for start := 0; start < len(rows); {
-		if score[start] < minCols-1 {
+		if !eligible(start) {
 			start++
 			continue
 		}
 		end := start + 1
-		for end < len(rows) && score[end] >= minCols-1 {
+		for end < len(rows) && eligible(end) {
 			end++
+		}
+		for i := start; i < end; i++ {
+			claimed[i] = true
 		}
 		for _, part := range splitAtShifts(rows, start, end, func(i int) bool { return ends[i] && starts[i] }) {
 			if part[1]-part[0] < 2 {
@@ -1501,7 +1516,7 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 			}
 			cuts := regionCuts(corridors, [2]int{start, end}, part)
 			t := buildTableFromRegion(rows[part[0]:part[1]], cuts, opts)
-			if t != nil && len(t.Columns) >= minCols {
+			if t != nil && keep(t) {
 				tables = append(tables, *t)
 			}
 		}
@@ -1635,6 +1650,36 @@ func buildTableFromRegion(rows []tableRow, cuts []float64, opts *TableOpts) *Tab
 		return nil
 	}
 	return &Table{Columns: columns, Rows: dataRows}
+}
+
+func figuresBesideLabels(t *Table) bool {
+	if len(t.Columns) != 2 {
+		return false
+	}
+	pair := func(label, value string) bool { return label != "" && !isFigure(label) && isFigure(value) }
+	pairs := 0
+	if pair(t.Columns[0].Name, t.Columns[1].Name) {
+		pairs++
+	}
+	for _, r := range t.Rows {
+		if pair(r.Cells[0].Text, r.Cells[1].Text) {
+			pairs++
+		}
+	}
+	return 2*pairs > len(t.Rows)
+}
+
+func isFigure(s string) bool {
+	digits, letters := 0, 0
+	for _, r := range s {
+		switch {
+		case unicode.IsDigit(r):
+			digits++
+		case unicode.IsLetter(r):
+			letters++
+		}
+	}
+	return digits > letters
 }
 
 func runningText(rows []Row, ncols int) bool {

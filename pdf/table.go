@@ -13,7 +13,6 @@ const (
 	defaultMinColumns    = 3
 	defaultMinGap        = 10.0
 	maxWrapXDistance     = 30.0 // max horizontal distance for header continuation merging
-	gapClusterTolerance  = 5.0  // X-distance for merging gap midpoints into clusters
 	anchorClusterTol     = 5.0  // X-distance for clustering span start positions
 	anchorMinRowFrac     = 0.15 // fraction of rows an anchor must appear in
 	anchorMaxHeaderLen   = 30   // max text length for header-like spans
@@ -29,6 +28,7 @@ const (
 	maxAnchorEmptyFrac     = 0.95 // above this, the key column is likely mis-detected, not a real anchor
 	recordShapeMajority    = 0.6  // min fraction one key-shape class must hold before non-record rows are filtered
 	blockGapRatio          = 1.4  // a gap this many line pitches wide separates blocks of records
+	minCorridorRows        = 3
 )
 
 // Table is a detected table with named columns and data rows.
@@ -1462,124 +1462,135 @@ func mergeWrapped(rows []tableRow, hi int, hSpans []colHeader, yTol, wrapTol flo
 // =====================================================================
 
 func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
-	yTol := opts.yTol()
-	minCols := opts.minCols()
-	minGap := opts.minGap()
-
-	rows := groupRows(spans, yTol)
+	rows := groupRows(spans, opts.yTol())
 	if len(rows) < 2 {
 		return nil
 	}
+	minCols := opts.minCols()
+	corridors := traceCorridors(rows, opts.minGap())
 
-	// For each row, compute gap midpoints between consecutive spans.
-	rowGaps := make([][]float64, len(rows))
-	for i, row := range rows {
-		for j := 0; j < len(row.spans)-1; j++ {
-			endX := row.spans[j].end()
-			startX := row.spans[j+1].X
-			if gap := startX - endX; gap > minGap {
-				rowGaps[i] = append(rowGaps[i], (endX+startX)/2)
-			}
+	score := make([]int, len(rows))
+	for _, c := range corridors {
+		for i := c.rows[0]; i <= c.rows[len(c.rows)-1]; i++ {
+			score[i]++
 		}
 	}
 
-	// Cluster gap midpoints across rows.
-	type gapCluster struct {
-		x    float64
-		rows map[int]bool
-	}
-	var clusters []gapCluster
-	for ri, gaps := range rowGaps {
-		for _, gx := range gaps {
-			found := false
-			for ci := range clusters {
-				if math.Abs(gx-clusters[ci].x) < gapClusterTolerance {
-					clusters[ci].rows[ri] = true
-					found = true
-					break
-				}
-			}
-			if !found {
-				clusters = append(clusters, gapCluster{x: gx, rows: map[int]bool{ri: true}})
-			}
-		}
-	}
-	sort.Slice(clusters, func(i, j int) bool { return clusters[i].x < clusters[j].x })
-
-	// Keep clusters appearing in enough rows and score each row.
-	threshold := max(3, len(rows)/4)
-	var sigGaps []float64
-	rowScore := make([]int, len(rows))
-	for _, c := range clusters {
-		if len(c.rows) < threshold {
-			continue
-		}
-		sigGaps = append(sigGaps, c.x)
-		for ri := range c.rows {
-			rowScore[ri]++
-		}
-	}
-	if len(sigGaps) < minCols-1 {
-		return nil
-	}
-
-	// Find contiguous row regions with score >= minCols-1.
 	var tables []Table
-	i := 0
-	for i < len(rows) {
-		if rowScore[i] < minCols-1 {
-			i++
+	for start := 0; start < len(rows); {
+		if score[start] < minCols-1 {
+			start++
 			continue
 		}
-		start := i
-		for i < len(rows) && rowScore[i] >= minCols-1 {
-			i++
+		end := start + 1
+		for end < len(rows) && score[end] >= minCols-1 {
+			end++
 		}
-		if i-start < 2 {
-			continue
+		if end-start >= 2 {
+			t := buildTableFromRegion(rows[start:end], regionCuts(corridors, start, end), opts)
+			if t != nil && len(t.Columns) >= minCols {
+				tables = append(tables, *t)
+			}
 		}
-		t := buildTableFromRegion(rows[start:i], sigGaps, opts)
-		if t != nil {
-			tables = append(tables, *t)
-		}
+		start = end
 	}
-
 	return tables
 }
 
-func buildTableFromRegion(rows []tableRow, gaps []float64, opts *TableOpts) *Table {
-	// gaps are already sorted (populated from X-sorted clusters).
+type corridor struct {
+	lo, hi float64
+	rows   []int
+}
+
+func traceCorridors(rows []tableRow, minGap float64) []corridor {
+	var done, open []corridor
+	for i, row := range rows {
+		gaps := wideGaps(row, minGap)
+		used := make([]bool, len(gaps))
+		left, right := row.spans[0].X, row.spans[len(row.spans)-1].end()
+		var next []corridor
+		for _, c := range open {
+			j := slices.IndexFunc(gaps, func(g corridor) bool { return min(c.hi, g.hi) > max(c.lo, g.lo) })
+			switch {
+			case j >= 0:
+				used[j] = true
+				c.lo, c.hi = max(c.lo, gaps[j].lo), min(c.hi, gaps[j].hi)
+				c.rows = append(c.rows, i)
+			case c.hi <= left || c.lo >= right:
+			default:
+				done = append(done, c)
+				continue
+			}
+			next = append(next, c)
+		}
+		for j, g := range gaps {
+			if !used[j] {
+				next = append(next, corridor{lo: g.lo, hi: g.hi, rows: []int{i}})
+			}
+		}
+		open = next
+	}
+	return slices.DeleteFunc(append(done, open...), func(c corridor) bool { return len(c.rows) < minCorridorRows })
+}
+
+func wideGaps(row tableRow, minGap float64) []corridor {
+	var gaps []corridor
+	for j := 1; j < len(row.spans); j++ {
+		lo, hi := row.spans[j-1].end(), row.spans[j].X
+		if hi-lo > minGap {
+			gaps = append(gaps, corridor{lo: lo, hi: hi})
+		}
+	}
+	return gaps
+}
+
+func regionCuts(corridors []corridor, start, end int) []float64 {
+	var cuts []float64
+	for _, c := range corridors {
+		inside := 0
+		for _, r := range c.rows {
+			if r >= start && r < end {
+				inside++
+			}
+		}
+		if inside >= minCorridorRows {
+			cuts = append(cuts, (c.lo+c.hi)/2)
+		}
+	}
+	sort.Float64s(cuts)
+	return cuts
+}
+
+func buildTableFromRegion(rows []tableRow, cuts []float64, opts *TableOpts) *Table {
+	segments := make([]Column, len(cuts)+1)
+	used := make([]bool, len(segments))
+	for ri, row := range rows {
+		for _, sp := range row.spans {
+			text := strings.TrimSpace(sp.Text)
+			if text == "" {
+				continue
+			}
+			k := sort.SearchFloat64s(cuts, sp.X)
+			if !used[k] || sp.X < segments[k].X {
+				segments[k].X = sp.X
+			}
+			if k == len(cuts) {
+				segments[k].end = max(segments[k].end, sp.end())
+			} else {
+				segments[k].end = cuts[k]
+			}
+			used[k] = true
+			if ri == 0 {
+				segments[k].Name = strings.TrimSpace(segments[k].Name + " " + text)
+			}
+		}
+	}
 	var columns []Column
-	var curName []string
-	var curX float64
-	curSeg := -1
-
-	for _, sp := range rows[0].spans {
-		text := strings.TrimSpace(sp.Text)
-		if text == "" {
-			continue
+	for k, c := range segments {
+		if used[k] {
+			columns = append(columns, c)
 		}
-		seg := sort.SearchFloat64s(gaps, sp.X)
-		if curSeg >= 0 && seg != curSeg {
-			columns = append(columns, Column{
-				Name: strings.Join(curName, " "),
-				X:    curX,
-			})
-			curName = nil
-		}
-		if len(curName) == 0 {
-			curX = sp.X
-		}
-		curName = append(curName, text)
-		curSeg = seg
 	}
-	if len(curName) > 0 {
-		columns = append(columns, Column{
-			Name: strings.Join(curName, " "),
-			X:    curX,
-		})
-	}
-
 	if len(columns) < 2 {
 		return nil
 	}

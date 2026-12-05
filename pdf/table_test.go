@@ -295,6 +295,76 @@ func TestFindTables_TwoColumnNotEnough(t *testing.T) {
 	}
 }
 
+func gridRows(y, pitch float64, xs []float64, rows ...[]string) []TextSpan {
+	var spans []TextSpan
+	for _, row := range rows {
+		for i, text := range row {
+			if text != "" {
+				spans = append(spans, makeSpan(xs[i], y, text))
+			}
+		}
+		y -= pitch
+	}
+	return spans
+}
+
+func columnNames(tbl *Table) []string {
+	names := make([]string, len(tbl.Columns))
+	for i, c := range tbl.Columns {
+		names[i] = c.Name
+	}
+	return names
+}
+
+func TestFindTables_SmallTableAmongText(t *testing.T) {
+	var spans []TextSpan
+	for i := 0; i < 30; i++ {
+		spans = append(spans, makeSpan(50, 760-float64(i)*14, fmt.Sprintf("Paragraph line %d keeps going.", i)))
+	}
+	spans = append(spans, gridRows(320, 14, []float64{50, 200, 350},
+		[]string{"Item", "Qty", "Price"},
+		[]string{"Bolt", "12", "0.40"},
+		[]string{"Nut", "30", "0.10"},
+		[]string{"Washer", "25", "0.05"},
+	)...)
+	for i := 0; i < 10; i++ {
+		spans = append(spans, makeSpan(50, 250-float64(i)*14, fmt.Sprintf("Closing line %d of the text.", i)))
+	}
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Item|Qty|Price" {
+		t.Errorf("columns = %s, want Item|Qty|Price", got)
+	}
+	if len(tbl.Rows) != 3 || tbl.CellText(2, 2) != "0.05" {
+		t.Errorf("got %d rows, last price %q; want 3 rows ending 0.05", len(tbl.Rows), tbl.CellText(len(tbl.Rows)-1, 2))
+	}
+}
+
+func TestFindTables_EmptyStubHeadingKeepsItsColumn(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 200, 300, 400},
+		[]string{"", "2023", "2024", "2025"},
+		[]string{"Revenue", "100", "120", "130"},
+		[]string{"Costs", "80", "90", "95"},
+		[]string{"Profit", "20", "30", "35"},
+	)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "|2023|2024|2025" {
+		t.Errorf("columns = %q, want |2023|2024|2025", got)
+	}
+	if tbl.CellText(0, 0) != "Revenue" || tbl.CellText(0, 1) != "100" {
+		t.Errorf("first row = %q, %q; want Revenue, 100", tbl.CellText(0, 0), tbl.CellText(0, 1))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================

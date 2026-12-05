@@ -72,6 +72,16 @@ tbl := pdf.FindTable(spans, &pdf.TableOpts{
 })
 ```
 
+## Creating PDFs
+
+<p align="center">
+  <img src="assets/sample-invoice.png" width="380" alt="Sample Invoice" />
+  <img src="assets/sample-report.png" width="380" alt="Sample Report" />
+</p>
+<p align="center"><em>Generated entirely from Go code — <code>go run ./cmd/sample/</code></em></p>
+
+[Create a PDF from scratch](pdf/README.md#create-a-pdf-from-scratch) shows the API.
+
 ## How it compares
 
 `go.mod` has no `require` block — static binaries, `FROM scratch` containers and cross-compilation without a C toolchain. It is the only library in this table with no dependencies.

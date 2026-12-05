@@ -205,12 +205,6 @@ data, err := c.Build()
 os.WriteFile("invoice.pdf", data, 0644)
 ```
 
-<p align="center">
-  <img src="../assets/sample-invoice.png" width="380" alt="Sample Invoice" />
-  <img src="../assets/sample-report.png" width="380" alt="Sample Report" />
-</p>
-<p align="center"><em>Generated entirely from Go code — <code>go run ./cmd/sample/</code></em></p>
-
 ## Images as pages
 
 `DrawImage` places a decoded PNG/JPEG by its lower-left corner, scaled to the
@@ -367,7 +361,7 @@ pdf/
 
 cmd/
   gopdf         CLI: tables, merge, pages, watermark, outlines
-  sample        generates the sample invoice and report above
+  sample        generates the README's sample PDFs
   genglyphlist  regenerates glyphlist.go from the Adobe Glyph List
 ```
 

@@ -96,3 +96,19 @@ func TestStreamKeywordFollowedBySpaces(t *testing.T) {
 		}
 	}
 }
+
+func TestStreamLengthOutsideTheFileReadsToEndstream(t *testing.T) {
+	want := []byte("BT /F1 9 Tf (Total) Tj ET")
+	for _, length := range []string{"-5", "100000", "9223372036854775807"} {
+		data := fmt.Appendf(nil, "6 0 obj\n<< /Length %s >>\nstream\n%s\nendstream\nendobj\n", length, want)
+		r := &Reader{data: data, cache: map[int]any{}}
+		obj, err := r.parseObjectAt(0)
+		if err != nil {
+			t.Errorf("/Length %s: %v", length, err)
+			continue
+		}
+		if s, ok := obj.(*Stream); !ok || !bytes.Equal(s.Data, want) {
+			t.Errorf("/Length %s: got %v, want the stream up to endstream", length, obj)
+		}
+	}
+}

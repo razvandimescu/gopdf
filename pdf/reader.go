@@ -372,7 +372,7 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 			length, ok = int(v), true
 		}
 	}
-	if !ok {
+	if !ok || length < 0 || length > len(r.data)-dataStart {
 		// Try to find endstream.
 		endIdx := bytes.Index(r.data[dataStart:], []byte("endstream"))
 		if endIdx < 0 {

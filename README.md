@@ -161,12 +161,12 @@ import "github.com/razvandimescu/gopdf/pdf"
 
 - **Redaction covers two operations with different guarantees.** `RemoveText` / `RemoveRegion` delete the glyphs from the page content streams and the Form XObjects those pages draw — and nothing else in the file (see [the table in Redaction](pdf/README.md#redaction)). `RedactText` / `Redact` only draw a rectangle: the text stays in the content stream and remains recoverable by copy/paste or any PDF parser.
 - **Reading encrypted PDFs is supported; writing them is not.** Output from merge, rewrite and creation is always unencrypted, so an encrypted input is effectively decrypted by any operation that writes it back out. Public-key (certificate) security handlers are not supported.
-- **Tables are found from the text alone.** Ruling lines are not read and a cell that spans rows or columns is not reported as one.
-- **Auto-detection judges a table by its column names.** Running text is
-  sliced into "columns" wherever word gaps line up, so auto-detection rejects
-  candidates whose headings read as fragments rather than words. A real table
-  whose columns are named in one or two characters therefore needs `-headers`
-  (or `TableOpts.Headers`) to be found.
+- **Tables are found from the text alone.** Ruling lines are not read and a cell that spans rows or columns is not reported as one. Chart labels next to text can come out as a small table.
+- **`gopdf tables` takes the header row that the rows below it fill.** Running
+  text can line up in columns by chance. For this reason, headings that read as
+  fragments count only when figures fill at least half of the cells below them.
+  A real table whose columns are named in one or two characters and hold text
+  therefore needs `-headers` (or `TableOpts.Headers`) to be found.
 - **Text drawn as filled outlines is read only with help.** Some producers (virtual printers re-printing a PDF, "convert text to outlines") draw every glyph as a path and such a page extracts as empty. `Page.OutlineHint` reports when a page's fills repeat like glyphs, so an empty result can be told apart from an empty page and `Document.Outlines` reads it once the caller has named its shapes. The hint can be wrong: repeated icons can trigger it too (see [Text drawn as outlines](pdf/README.md#text-drawn-as-outlines)).
 - **No OCR.** Text inside an image, such as a scanned page, is not read.
 - No image extraction

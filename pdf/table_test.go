@@ -2,9 +2,12 @@ package pdf
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -293,6 +296,180 @@ func TestFindTables_TwoColumnNotEnough(t *testing.T) {
 	}
 }
 
+func gridRows(y, pitch float64, xs []float64, rows ...[]string) []TextSpan {
+	var spans []TextSpan
+	for _, row := range rows {
+		for i, text := range row {
+			if text != "" {
+				spans = append(spans, makeSpan(xs[i], y, text))
+			}
+		}
+		y -= pitch
+	}
+	return spans
+}
+
+func columnNames(tbl *Table) []string {
+	names := make([]string, len(tbl.Columns))
+	for i, c := range tbl.Columns {
+		names[i] = c.Name
+	}
+	return names
+}
+
+func TestFindTables_SmallTableAmongText(t *testing.T) {
+	var spans []TextSpan
+	for i := 0; i < 30; i++ {
+		spans = append(spans, makeSpan(50, 760-float64(i)*14, fmt.Sprintf("Paragraph line %d keeps going.", i)))
+	}
+	spans = append(spans, gridRows(320, 14, []float64{50, 200, 350},
+		[]string{"Item", "Qty", "Price"},
+		[]string{"Bolt", "12", "0.40"},
+		[]string{"Nut", "30", "0.10"},
+		[]string{"Washer", "25", "0.05"},
+	)...)
+	for i := 0; i < 10; i++ {
+		spans = append(spans, makeSpan(50, 250-float64(i)*14, fmt.Sprintf("Closing line %d of the text.", i)))
+	}
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Item|Qty|Price" {
+		t.Errorf("columns = %s, want Item|Qty|Price", got)
+	}
+	if len(tbl.Rows) != 3 || tbl.CellText(2, 2) != "0.05" {
+		t.Errorf("got %d rows, last price %q; want 3 rows ending 0.05", len(tbl.Rows), tbl.CellText(len(tbl.Rows)-1, 2))
+	}
+}
+
+func TestFindTables_EmptyStubHeadingKeepsItsColumn(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 200, 300, 400},
+		[]string{"", "2023", "2024", "2025"},
+		[]string{"Revenue", "100", "120", "130"},
+		[]string{"Costs", "80", "90", "95"},
+		[]string{"Profit", "20", "30", "35"},
+	)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "|2023|2024|2025" {
+		t.Errorf("columns = %q, want |2023|2024|2025", got)
+	}
+	if tbl.CellText(0, 0) != "Revenue" || tbl.CellText(0, 1) != "100" {
+		t.Errorf("first row = %q, %q; want Revenue, 100", tbl.CellText(0, 0), tbl.CellText(0, 1))
+	}
+}
+
+func TestFindTables_RotatedTextIsNotATable(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 200, 350},
+		[]string{"Jan", "Feb", "Mar"},
+		[]string{"Apr", "May", "Jun"},
+		[]string{"Jul", "Aug", "Sep"},
+		[]string{"Oct", "Nov", "Dec"},
+	)
+	for i := range spans {
+		spans[i].angle = math.Pi / 2
+	}
+
+	if tables := findTablesByGaps(spans, nil); len(tables) != 0 {
+		t.Errorf("rotated labels gave %d tables, want 0", len(tables))
+	}
+}
+
+func TestFindTables_ProseInColumnsIsNotATable(t *testing.T) {
+	var rows [][]string
+	for i := 0; i < 6; i++ {
+		rows = append(rows, []string{
+			fmt.Sprintf("line %d of the left column", i),
+			fmt.Sprintf("and line %d runs on here", i),
+			fmt.Sprintf("while line %d ends it all", i),
+		})
+	}
+	spans := gridRows(700, 14, []float64{50, 230, 410}, rows...)
+
+	if tables := findTablesByGaps(spans, nil); len(tables) != 0 {
+		t.Errorf("three columns of prose gave %d tables, want 0", len(tables))
+	}
+}
+
+func TestFindTables_SplitsBlocksWithDifferentColumns(t *testing.T) {
+	spans := gridRows(700, 14, []float64{50, 160, 330, 440},
+		[]string{"Company:", "Acme Ltd", "Contact:", "Jane Roe"},
+		[]string{"Account:", "A-17", "Phone:", "555-0100"},
+		[]string{"Date:", "2024-01-05", "Ref:", "PO-881"},
+	)
+	spans = append(spans, gridRows(640, 14, []float64{50, 90, 200, 360},
+		[]string{"Qty", "Product code", "Description", "Unit price"},
+		[]string{"2", "X-100", "Steel shelf bracket set", "4.50"},
+		[]string{"1", "X-200", "Hinge set", "7.25"},
+	)...)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 2 {
+		t.Fatalf("got %d tables, want the details block and the items apart", len(tables))
+	}
+	items := &tables[1]
+	if got := strings.Join(columnNames(items), "|"); got != "Qty|Product code|Description|Unit price" {
+		t.Errorf("item columns = %s", got)
+	}
+	if items.CellText(0, 2) != "Steel shelf bracket set" || items.CellText(0, 3) != "4.50" {
+		t.Errorf("first item = %q, %q; want the description and price apart", items.CellText(0, 2), items.CellText(0, 3))
+	}
+}
+
+func TestFindTables_TwoColumnLabelsAndFigures(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 250},
+		[]string{"Region", "Sales"},
+		[]string{"North", "1,204"},
+		[]string{"South", "987"},
+		[]string{"East", "1,530"},
+		[]string{"West", "$2.1M"},
+	)
+
+	tables := FindTables(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Region|Sales" {
+		t.Errorf("columns = %s, want Region|Sales", got)
+	}
+	if len(tbl.Rows) != 4 || tbl.CellText(3, 1) != "$2.1M" {
+		t.Errorf("got %d rows, last sales %q; want 4 rows ending $2.1M", len(tbl.Rows), tbl.CellText(len(tbl.Rows)-1, 1))
+	}
+}
+
+func TestFindTables_TextReachingIntoAGapNarrowsIt(t *testing.T) {
+	spans := gridRows(700, 12, []float64{40, 140, 380, 470},
+		[]string{"Date", "Details", "Debit", "Credit"},
+		[]string{"02 Mar", "Card payment", "12.50", ""},
+		[]string{"", "Corner shop purchase ref 1", "", ""},
+		[]string{"03 Mar", "Salary", "", "1500.00"},
+		[]string{"", "Monthly pay from employer", "", ""},
+		[]string{"04 Mar", "Transfer", "200.00", ""},
+		[]string{"", "To savings account", "", ""},
+		[]string{"05 Mar", "Refund", "", "45.00"},
+	)
+
+	tables := findTablesByGaps(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Date|Details|Debit|Credit" {
+		t.Errorf("columns = %s, want Date|Details|Debit|Credit", got)
+	}
+	if len(tbl.Rows) != 7 || tbl.CellText(4, 2) != "200.00" || tbl.CellText(6, 3) != "45.00" {
+		t.Errorf("got %d rows; want 7 with 200.00 as a debit and 45.00 as the last credit", len(tbl.Rows))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================
@@ -442,6 +619,348 @@ func TestFindTables_AnchorNoFalsePositive(t *testing.T) {
 	if tbl != nil {
 		t.Errorf("expected nil for paragraph text, got table with %d cols, %d rows",
 			len(tbl.Columns), len(tbl.Rows))
+	}
+}
+
+// =====================================================================
+// Rows of auto-detected tables
+// =====================================================================
+
+type statementLine struct {
+	y     float64
+	cells []string
+}
+
+func statementSpans(lines ...statementLine) []TextSpan {
+	lefts, rights := []float64{50, 120}, []float64{330, 410, 500}
+	var spans []TextSpan
+	for _, l := range lines {
+		for col, text := range l.cells {
+			switch {
+			case text == "":
+			case col < len(lefts):
+				spans = append(spans, makeSpan(lefts[col], l.y, text))
+			default:
+				spans = append(spans, makeSpan(rights[col-len(lefts)]-float64(len(text))*6, l.y, text))
+			}
+		}
+	}
+	return spans
+}
+
+func assertOneTable(t *testing.T, tables []Table, want [][]string) {
+	t.Helper()
+	var got [][][]string
+	for _, tbl := range tables {
+		var names []string
+		for _, c := range tbl.Columns {
+			names = append(names, c.Name)
+		}
+		grid := [][]string{names}
+		for _, r := range tbl.Rows {
+			grid = append(grid, cellTexts(r.Cells))
+		}
+		got = append(got, grid)
+	}
+	if !reflect.DeepEqual(got, [][][]string{want}) {
+		t.Errorf("got tables\n%q\nwant one table\n%q", got, want)
+	}
+}
+
+var wrappedStatement = []statementLine{
+	{700, []string{"Date", "Description", "Debit", "Credit", "Balance"}},
+	{680, []string{"01 May", "Opening balance", "", "", "1,000.00"}},
+	{660, []string{"02 May", "Card payment, Bakery", "4.20", "", "995.80"}},
+	{640, []string{"04 May", "Transfer from savings", "", "300.00", "1,295.80"}},
+	{628, []string{"", "Ref: holiday"}},
+	{608, []string{"06 May", "Direct debit, Power", "61.15", "", "1,234.65"}},
+	{588, []string{"09 May", "Salary, Sample Corp", "", "1,850.00", "3,084.65"}},
+	{568, []string{"11 May", "Standing order, rent", "720.00", "", "2,364.65"}},
+	{556, []string{"", "Unit 4, Elm Road"}},
+	{536, []string{"14 May", "Card payment, Cafe", "3.10", "", "2,361.55"}},
+}
+
+var wrappedStatementRows = [][]string{
+	{"Date", "Description", "Debit", "Credit", "Balance"},
+	{"01 May", "Opening balance", "", "", "1,000.00"},
+	{"02 May", "Card payment, Bakery", "4.20", "", "995.80"},
+	{"04 May", "Transfer from savings Ref: holiday", "", "300.00", "1,295.80"},
+	{"06 May", "Direct debit, Power", "61.15", "", "1,234.65"},
+	{"09 May", "Salary, Sample Corp", "", "1,850.00", "3,084.65"},
+	{"11 May", "Standing order, rent Unit 4, Elm Road", "720.00", "", "2,364.65"},
+	{"14 May", "Card payment, Cafe", "3.10", "", "2,361.55"},
+}
+
+func TestFindTables_WrappedDescriptionsJoinTheirRow(t *testing.T) {
+	assertOneTable(t, FindTables(statementSpans(wrappedStatement...), nil), wrappedStatementRows)
+}
+
+func TestFindTables_FragmentsOfOneTableJoin(t *testing.T) {
+	spans := statementSpans(
+		statementLine{700, []string{"Date", "Description", "Debit", "Credit", "Balance"}},
+		statementLine{680, []string{"01 May", "Opening balance", "", "", "1,000.00"}},
+		statementLine{660, []string{"02 May", "Card payment, Bakery", "4.20", "", "995.80"}},
+		statementLine{640, []string{"03 May", "Card payment, Grocer", "18.40", "", "977.40"}},
+		statementLine{628, []string{"", "High Street"}},
+		statementLine{608, []string{"05 May", "Direct debit, Power", "61.15", "", "916.25"}},
+		statementLine{588, []string{"06 May", "Direct debit, Phone", "22.00", "", "894.25"}},
+		statementLine{576, []string{"", "Ref: May"}},
+		statementLine{556, []string{"09 May", "Card payment, Cafe", "3.10", "", "891.15"}},
+		statementLine{536, []string{"11 May", "Card payment, Books", "12.99", "", "878.16"}},
+	)
+	assertOneTable(t, FindTables(spans, nil), [][]string{
+		{"Date", "Description", "Debit", "Credit", "Balance"},
+		{"01 May", "Opening balance", "", "", "1,000.00"},
+		{"02 May", "Card payment, Bakery", "4.20", "", "995.80"},
+		{"03 May", "Card payment, Grocer High Street", "18.40", "", "977.40"},
+		{"05 May", "Direct debit, Power", "61.15", "", "916.25"},
+		{"06 May", "Direct debit, Phone Ref: May", "22.00", "", "894.25"},
+		{"09 May", "Card payment, Cafe", "3.10", "", "891.15"},
+		{"11 May", "Card payment, Books", "12.99", "", "878.16"},
+	})
+}
+
+func TestFindTables_NotesBelowTheTableStayOut(t *testing.T) {
+	note := "Overdraft fees are charged on the first working day"
+	var words []TextSpan
+	x := 50.0
+	for _, w := range strings.Fields(note) {
+		words = append(words, makeSpan(x, 516, w))
+		x += float64(len(w)+1) * 6
+	}
+	for name, notes := range map[string][]TextSpan{
+		"across the columns":          {makeSpan(50, 516, note)},
+		"across the columns in words": words,
+		"in the first column":         {makeSpan(50, 516, "* Pending"), makeSpan(50, 504, "Key:")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spans := append(statementSpans(wrappedStatement...), notes...)
+			assertOneTable(t, FindTables(spans, nil), wrappedStatementRows)
+		})
+	}
+}
+
+func TestPageTables_SampleStatement(t *testing.T) {
+	doc, err := OpenFile(filepath.Join("..", "assets", "sample-statement.pdf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := doc.Page(0).Tables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOneTable(t, tables, [][]string{
+		{"Date", "Description", "Debit", "Credit", "Balance"},
+		{"01 Apr 2026", "Opening balance", "", "", "2,450.00"},
+		{"02 Apr 2026", "Card payment, Corner Shop", "12.40", "", "2,437.60"},
+		{"03 Apr 2026", "Transfer from savings Ref: April rent", "", "625.00", "3,062.60"},
+		{"05 Apr 2026", "Direct debit, Water supply", "36.85", "", "3,025.75"},
+		{"08 Apr 2026", "Salary, Example Ltd", "", "2,100.00", "5,125.75"},
+		{"09 Apr 2026", "Standing order, rent Flat 2, Mill Lane", "950.00", "", "4,175.75"},
+		{"12 Apr 2026", "Card payment, Bookshop", "18.99", "", "4,156.76"},
+		{"15 Apr 2026", "Interest", "", "1.27", "4,158.03"},
+	})
+}
+
+func spanTable(rows ...[][]TextSpan) *Table {
+	tbl := &Table{}
+	for _, cells := range rows {
+		var row Row
+		for _, spans := range cells {
+			var texts []string
+			for _, sp := range spans {
+				texts = append(texts, sp.Text)
+			}
+			row.Cells = append(row.Cells, Cell{Text: strings.Join(texts, " "), Spans: spans})
+		}
+		tbl.Rows = append(tbl.Rows, row)
+	}
+	return tbl
+}
+
+func TestImproves(t *testing.T) {
+	h1, h2, h3 := makeSpan(50, 712, "Date"), makeSpan(120, 712, "Details"), makeSpan(300, 712, "Amount")
+	d1, t1, a1 := makeSpan(50, 700, "01 May"), makeSpan(120, 700, "Card payment"), makeSpan(300, 700, "4.20")
+	t2 := makeSpan(120, 688, "High Street")
+	d3, t3, a3 := makeSpan(50, 676, "02 May"), makeSpan(120, 676, "Salary"), makeSpan(300, 676, "900.00")
+	lineByLine := spanTable(
+		[][]TextSpan{{d1}, {t1}, {a1}},
+		[][]TextSpan{{}, {t2}, {}},
+		[][]TextSpan{{d3}, {t3}, {a3}},
+	)
+	header := [][]TextSpan{{h1}, {h2}, {h3}}
+	cases := []struct {
+		name   string
+		reread *Table
+		want   bool
+	}{
+		{"joins a wrapped line", spanTable(
+			[][]TextSpan{{d1}, {t1, t2}, {a1}},
+			[][]TextSpan{{d3}, {t3}, {a3}},
+		), true},
+		{"adds lines and cuts the lines below its last row", spanTable(
+			header,
+			[][]TextSpan{{d1}, {t1, t2}, {a1}},
+		), true},
+		{"reads the same lines", spanTable(
+			[][]TextSpan{{d1}, {t1}, {a1}},
+			[][]TextSpan{{}, {t2}, {}},
+			[][]TextSpan{{d3}, {t3}, {a3}},
+		), false},
+		{"stacks figures from two lines", spanTable(
+			[][]TextSpan{{d1, d3}, {t1, t2, t3}, {a1, a3}},
+		), false},
+		{"drops a line inside its rows", spanTable(
+			header,
+			[][]TextSpan{{d1}, {t1}, {a1}},
+			[][]TextSpan{{d3}, {t3}, {a3}},
+		), false},
+		{"reads only lines above the table", spanTable(header), false},
+		{"fuses two columns", spanTable(
+			header,
+			[][]TextSpan{{d1}, {t1, t2, a1}},
+			[][]TextSpan{{d3}, {t3, a3}},
+		), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := improves(c.reread, []Table{*lineByLine}); got != c.want {
+				t.Errorf("improves = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestImproves_LinesThatHoldOneValue(t *testing.T) {
+	d1, t1, a1 := makeSpan(50, 700, "01 May"), makeSpan(120, 700, "Card payment"), makeSpan(300, 700, "4.20")
+	t2 := makeSpan(120, 688, "High Street")
+	d3, t3, a3 := makeSpan(50, 664, "02 May"), makeSpan(120, 664, "Salary"), makeSpan(300, 664, "900.00")
+	reread := spanTable(
+		[][]TextSpan{{d1}, {t1, t2}, {a1}},
+		[][]TextSpan{{d3}, {t3}, {a3}},
+	)
+	for name, c := range map[string]struct {
+		line [][]TextSpan
+		want bool
+	}{
+		"leaves out a label in the first column": {[][]TextSpan{{makeSpan(50, 676, "Travel")}, {}, {}}, true},
+		"keeps a figure in the first column":     {[][]TextSpan{{makeSpan(50, 676, "12.00")}, {}, {}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lineByLine := spanTable(
+				[][]TextSpan{{d1}, {t1}, {a1}},
+				[][]TextSpan{{}, {t2}, {}},
+				c.line,
+				[][]TextSpan{{d3}, {t3}, {a3}},
+			)
+			if got := improves(reread, []Table{*lineByLine}); got != c.want {
+				t.Errorf("improves = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestTableStretches_StopAtRunningTextAbove(t *testing.T) {
+	body := statementSpans(
+		statementLine{724, []string{"Date", "Description", "Debit", "Credit", "Balance"}},
+		statementLine{712, []string{"01 May", "Opening balance", "1.00", "2.00", "1,000.00"}},
+		statementLine{700, []string{"02 May", "Card payment", "4.20", "1.00", "995.80"}},
+		statementLine{688, []string{"03 May", "Card payment", "18.40", "1.00", "977.40"}},
+		statementLine{676, []string{"05 May", "Direct debit", "61.15", "1.00", "916.25"}},
+	)
+	for name, c := range map[string]struct {
+		above  []TextSpan
+		joined bool
+	}{
+		"a sentence":               {[]TextSpan{makeSpan(50, 736, "Payments made from the account in May")}, false},
+		"a short title":            {[]TextSpan{makeSpan(50, 736, "May payments")}, true},
+		"a heading in two phrases": {[]TextSpan{makeSpan(50, 736, "Payments made from the account"), makeSpan(458, 736, "Balance")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spans := append(slices.Clone(body), c.above...)
+			rows := groupRows(spans, defaultYTolerance)
+			stretches, ok := tableStretches(rows, findTablesByGaps(spans, nil), defaultMinGap)
+			if !ok || len(stretches) != 1 {
+				t.Fatalf("stretches = %v, %v", stretches, ok)
+			}
+			if joined := stretches[0].top == 0; joined != c.joined {
+				t.Errorf("line above joined = %v, want %v", joined, c.joined)
+			}
+		})
+	}
+}
+
+func TestFindTables_ReadsLinesNoTableCovers(t *testing.T) {
+	var spans []TextSpan
+	for i, line := range [][]string{
+		{"Account:", "Sample Trading", "Reference:", "Q-2041"},
+		{"Contact name", "A. Person", "Delivery to", "Unit 7"},
+		{"Contact tel:", "", "Valid until", "30/06/2026"},
+		{"Order no:", "", "Sales rep", "B. Person"},
+	} {
+		for j, x := range []float64{32, 162, 296, 402} {
+			if line[j] != "" {
+				spans = append(spans, makeSpan(x, 560-float64(i)*17, line[j]))
+			}
+		}
+	}
+	for i, x := range []float64{34, 58, 88, 142, 300, 330, 360, 384} {
+		spans = append(spans, makeSpan(x, 466, []string{"Qty", "Code", "Supplier", "Description", "Unit", "Disc", "Net", "Total"}[i]))
+	}
+	spans = append(spans,
+		makeSpan(40, 450, "2"), makeSpan(58, 450, "DL40"), makeSpan(88, 450, "SUP7"), makeSpan(142, 450, "Desk lamp"),
+		makeSpan(142, 438, "brushed steel"),
+	)
+	tables := FindTables(spans, nil)
+	if len(tables) != 2 {
+		t.Fatalf("got %d tables, want the details and the items", len(tables))
+	}
+	assertOneTable(t, tables[1:], [][]string{
+		{"Qty", "Code", "Supplier", "Description", "Unit", "Disc", "Net", "Total"},
+		{"2", "DL40", "SUP7", "Desk lamp brushed steel", "", "", "", ""},
+	})
+}
+
+func textTable(names []string, rows ...[]string) *Table {
+	tbl := &Table{}
+	for i, name := range names {
+		tbl.Columns = append(tbl.Columns, Column{Name: name, X: float64(i) * 100})
+	}
+	for ri, texts := range rows {
+		var row Row
+		for ci, text := range texts {
+			cell := Cell{Column: ci, Text: text}
+			if text != "" {
+				cell.Spans = []TextSpan{makeSpan(float64(ci)*100, 700-float64(ri)*12, text)}
+			}
+			row.Cells = append(row.Cells, cell)
+		}
+		tbl.Rows = append(tbl.Rows, row)
+	}
+	return tbl
+}
+
+func TestHasTableShape(t *testing.T) {
+	names := []string{"Qty", "Code", "Description", "Total"}
+	twoFigures := textTable(names, []string{"2", "DL40", "Desk lamp", "9.00"})
+	twoFigures.Rows[0].Cells[3].Spans = append(twoFigures.Rows[0].Cells[3].Spans, makeSpan(340, 700, "4.50"))
+	sentence := "the rows below are running text"
+	for name, c := range map[string]struct {
+		table *Table
+		want  bool
+	}{
+		"an item table":                 {textTable(names, []string{"2", "DL40", "Desk lamp", ""}), true},
+		"too few named columns":         {textTable([]string{"Qty", "", "", "Total"}, []string{"2", "DL40", "Desk lamp", ""}), false},
+		"one name repeated":             {textTable([]string{"Size", "Size", "Size", "Size"}, []string{"2", "DL40", "Desk lamp", ""}), false},
+		"no row fills enough cells":     {textTable(names, []string{"2", "", "", ""}, []string{"", "DL40", "", ""}), false},
+		"a cell that holds two figures": {twoFigures, false},
+		"running text":                  {textTable(names, []string{sentence, sentence, sentence, sentence}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := hasTableShape(c.table, defaultMinColumns); got != c.want {
+				t.Errorf("hasTableShape = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
 
@@ -1698,4 +2217,195 @@ func TestFindTableAcrossPages_GlyphByGlyphLineIsNotAHeader(t *testing.T) {
 	if tbl := FindTableAcrossPages([][]TextSpan{pageSpans(t, page)}, &TableOpts{AutoTune: true}); tbl != nil {
 		t.Errorf("found a table in one line of text, columns %v", tbl.Columns)
 	}
+}
+
+type at struct {
+	x    float64
+	text string
+}
+
+func spansAt(y float64, cells ...at) []TextSpan {
+	spans := make([]TextSpan, len(cells))
+	for i, c := range cells {
+		spans[i] = makeSpan(c.x, y, c.text)
+	}
+	return spans
+}
+
+func rowsAt(y, pitch float64, xs []float64, rows ...[]string) []TextSpan {
+	var spans []TextSpan
+	for r, row := range rows {
+		for i, text := range row {
+			if text != "" {
+				spans = append(spans, makeSpan(xs[i], y-float64(r)*pitch, text))
+			}
+		}
+	}
+	return spans
+}
+
+func autoTable(page []TextSpan) *Table {
+	return FindTableAcrossPages([][]TextSpan{page}, &TableOpts{AutoTune: true})
+}
+
+func assertColumns(t *testing.T, tbl *Table, want ...string) {
+	t.Helper()
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	var got []string
+	for _, c := range tbl.Columns {
+		got = append(got, c.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("columns = %q, want %q", got, want)
+	}
+}
+
+func TestFindTableAcrossPages_HeadingsSplitIntoWords(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{50, "Item"}, at{77, "Code"}, at{150, "Unit"}, at{177, "Price"}, at{250, "Line"}, at{277, "Total"}),
+		rowsAt(680, 20, []float64{50, 150, 250},
+			[]string{"AB-100", "4.50", "9.00"},
+			[]string{"CD-200", "2.25", "6.75"},
+			[]string{"EF-300", "1.10", "1.10"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Item Code", "Unit Price", "Line Total")
+	assertCells(t, tbl, []map[string]string{{"Item Code": "AB-100", "Line Total": "9.00"}})
+}
+
+func TestPhrases_TwoTypedSpacesSeparateHeadings(t *testing.T) {
+	got := phrases(spansAt(700, at{50, "Code  "}, at{89, "Description  "}, at{170, "Amount"}))
+	if len(got) != 3 {
+		t.Fatalf("got %d phrases, want 3", len(got))
+	}
+}
+
+func TestFindTableAcrossPages_RowWithoutDataUnderItIsNotTheHeader(t *testing.T) {
+	page := slices.Concat(
+		spansAt(760, at{50, "Phone"}, at{150, "Email"}, at{250, "Website"}, at{350, "Reg No"}),
+		spansAt(700, at{95, "Date"}, at{190, "Reference"}, at{300, "Amount"}),
+		rowsAt(680, 20, []float64{95, 190, 300},
+			[]string{"5 Jan", "R-1001", "12.50"},
+			[]string{"6 Jan", "R-1002", "8.75"},
+			[]string{"7 Jan", "R-1003", "30.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Date", "Reference", "Amount")
+	assertCells(t, tbl, []map[string]string{{"Reference": "R-1001", "Amount": "12.50"}})
+}
+
+func TestFindTableAcrossPages_ShortHeadingsOverFigures(t *testing.T) {
+	xs := []float64{50, 120, 190, 260}
+	page := slices.Concat(
+		rowsAt(700, 20, xs, []string{"No", "Qty", "Net", "VAT"}),
+		rowsAt(680, 20, xs,
+			[]string{"1", "2", "10.00", "2.00"},
+			[]string{"2", "5", "25.00", "5.00"},
+			[]string{"3", "1", "4.00", "0.80"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "No", "Qty", "Net", "VAT")
+	assertCells(t, tbl, []map[string]string{{"Qty": "2", "Net": "10.00"}})
+}
+
+func TestFindTableAcrossPages_FragmentHeadingOverFilledColumns(t *testing.T) {
+	page := spansAt(700, at{50, "No"}, at{100, "Description"}, at{250, "Quantity"}, at{350, "Price"})
+	for r, row := range [][]string{
+		{"1", "Bolt", "5", "1.20"},
+		{"2", "Washer", "10", "0.40"},
+		{"3", "Nut", "250", "0.15"},
+		{"4", "Bracket", "1000", "2.60"},
+	} {
+		page = append(page, spansAt(680-float64(r)*20,
+			at{50, row[0]}, at{100, row[1]}, at{280 - float64(len(row[2]))*6, row[2]}, at{350, row[3]})...)
+	}
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "No", "Description", "Quantity", "Price")
+	assertCells(t, tbl, []map[string]string{{"Description": "Bolt", "Quantity": "5", "Price": "1.20"}})
+}
+
+func TestFindTableAcrossPages_TightHeadingsSplitWhereTheDataBreaks(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{50, "Country"}, at{150, "Gross"}, at{183, "issues"}, at{222, "Redemptions"}, at{330, "Balance"}),
+		rowsAt(680, 20, []float64{50, 180, 250, 330},
+			[]string{"France", "120.5", "80.25", "40.25"},
+			[]string{"Spain", "95.0", "60.50", "34.50"},
+			[]string{"Italy", "70.0", "20.00", "50.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Country", "Gross issues", "Redemptions", "Balance")
+	assertCells(t, tbl, []map[string]string{{"Gross issues": "120.5", "Redemptions": "80.25"}})
+}
+
+func TestFindTableAcrossPages_GroupLabelUnderTheHeader(t *testing.T) {
+	xs := []float64{50, 200, 330}
+	prose := "this paragraph runs across the whole width of the page"
+	page := slices.Concat(
+		rowsAt(780, 20, xs, []string{"North", "South", "East"}),
+		rowsAt(760, 15, []float64{50}, []string{prose}, []string{prose}, []string{prose}),
+		rowsAt(700, 20, xs, []string{"Region", "Sales", "Cost"}),
+		rowsAt(685, 13, []float64{50}, []string{"Retail and wholesale channels"}, []string{"including online sales totals"}),
+		rowsAt(655, 15, xs,
+			[]string{"Shops", "120", "80"},
+			[]string{"Online", "95", "40"},
+			[]string{"Trade", "60", "35"},
+			[]string{"Export", "30", "20"}),
+	)
+	assertColumns(t, autoTable(page), "Region", "Sales", "Cost")
+}
+
+func TestFindTableAcrossPages_RowLabelsGetTheirOwnColumn(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{200, "Male"}, at{280, "Female"}, at{360, "Total"}),
+		rowsAt(680, 20, []float64{50, 200, 280, 360},
+			[]string{"Allergy", "25", "68", "93"},
+			[]string{"Asthma", "6", "25", "31"},
+			[]string{"Diabetes", "1", "0", "1"},
+			[]string{"Migraine", "30", "41", "71"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "", "Male", "Female", "Total")
+	if got := tbl.Rows[0].Cells[0].Text; got != "Allergy" {
+		t.Errorf("row label of row 0 = %q, want %q", got, "Allergy")
+	}
+	assertCells(t, tbl, []map[string]string{{"Male": "25", "Total": "93"}})
+}
+
+func TestFindTableAcrossPages_SummaryAboveTheTransactions(t *testing.T) {
+	xs := []float64{50, 150, 250, 350}
+	page := slices.Concat(
+		rowsAt(760, 20, xs,
+			[]string{"Opening", "Paid out", "Paid in", "Closing"},
+			[]string{"100.00", "20.00", "50.00", "130.00"}),
+		rowsAt(700, 20, xs,
+			[]string{"Date", "Details", "Paid out", "Paid in"},
+			[]string{"1 Mar", "Salary", "", "50.00"},
+			[]string{"2 Mar", "Refund", "", "12.00"},
+			[]string{"3 Mar", "Interest", "", "0.40"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Date", "Details", "Paid out", "Paid in")
+	assertCells(t, tbl, []map[string]string{{"Details": "Salary", "Paid in": "50.00"}})
+}
+
+func TestFindTableAcrossPages_MergeDoesNotPileFigures(t *testing.T) {
+	xs := []float64{50, 200, 280, 360}
+	page := slices.Concat(
+		rowsAt(700, 12, xs, []string{"Details", "Cash", "Card", "Transfer"}),
+		rowsAt(688, 12, xs,
+			[]string{"Rent", "", "", "500.00"},
+			[]string{"Fuel", "", "40.00", ""},
+			[]string{"Lunch", "12.50", "", ""},
+			[]string{"Books", "", "25.00", ""},
+			[]string{"Taxi", "18.00", "", ""},
+			[]string{"Gym", "", "", "30.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Details", "Cash", "Card", "Transfer")
+	if len(tbl.Rows) != 6 {
+		t.Fatalf("got %d rows, want 6", len(tbl.Rows))
+	}
+	assertCells(t, tbl, []map[string]string{{"Details": "Rent", "Transfer": "500.00"}})
 }

@@ -54,4 +54,4 @@ Key design decisions:
 - PDF files are git-ignored; test PDFs live in `example_out/`
 - Do not reference customer/client names in commit messages or public-facing text
 - Reading encrypted PDFs is supported (`crypt.go`); writing encrypted output is not
-- Removal (`redact.go`) deletes glyphs from page content streams and Form XObjects only — never claim more than that; the README table is the contract
+- Removal (`redact.go`) deletes glyphs from page content streams and Form XObjects only — never claim more than that; the table in `pdf/README.md` is the contract

@@ -228,7 +228,8 @@ func FindTable(spans []TextSpan, opts *TableOpts) *Table {
 // if it keeps that reading's lines, joins no more of its columns and puts no
 // two figures from different lines in one cell. It may leave out a line that
 // holds only a label in the first column, as FindTableAcrossPages leaves out
-// section labels.
+// section labels. The lines it reads above the table stop at a line of
+// running text, such as a caption.
 func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 	if opts != nil && len(opts.Headers) > 0 {
 		t := findTableByHeaders(spans, opts)
@@ -309,7 +310,7 @@ func tableStretches(rows []tableRow, tables []Table, minGap float64) ([]stretch,
 		}
 		if len(pitch) > 0 {
 			limit := upperMedian(pitch) * blockGapRatio
-			for top > 0 && rows[top-1].y-rows[top].y <= limit {
+			for top > 0 && rows[top-1].y-rows[top].y <= limit && !runningTextLine(rows[top-1]) {
 				top--
 			}
 			bottom = lastRecordBelow(rows, last, limit, columnBands(t), minGap)
@@ -323,6 +324,17 @@ func tableStretches(rows []tableRow, tables []Table, minGap float64) ([]stretch,
 		stretches = append(stretches, stretch{top, bottom, []Table{t}})
 	}
 	return stretches, true
+}
+
+func runningTextLine(row tableRow) bool {
+	if len(phraseGroups(row.spans)) != 1 {
+		return false
+	}
+	words := 0
+	for _, sp := range row.spans {
+		words += len(strings.Fields(sp.Text))
+	}
+	return words >= proseCellWords
 }
 
 func columnBands(t Table) [][2]float64 {

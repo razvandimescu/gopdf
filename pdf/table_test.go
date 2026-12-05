@@ -860,6 +860,36 @@ func TestImproves_LinesThatHoldOneValue(t *testing.T) {
 	}
 }
 
+func TestTableStretches_StopAtRunningTextAbove(t *testing.T) {
+	body := statementSpans(
+		statementLine{724, []string{"Date", "Description", "Debit", "Credit", "Balance"}},
+		statementLine{712, []string{"01 May", "Opening balance", "1.00", "2.00", "1,000.00"}},
+		statementLine{700, []string{"02 May", "Card payment", "4.20", "1.00", "995.80"}},
+		statementLine{688, []string{"03 May", "Card payment", "18.40", "1.00", "977.40"}},
+		statementLine{676, []string{"05 May", "Direct debit", "61.15", "1.00", "916.25"}},
+	)
+	for name, c := range map[string]struct {
+		above  []TextSpan
+		joined bool
+	}{
+		"a sentence":               {[]TextSpan{makeSpan(50, 736, "Payments made from the account in May")}, false},
+		"a short title":            {[]TextSpan{makeSpan(50, 736, "May payments")}, true},
+		"a heading in two phrases": {[]TextSpan{makeSpan(50, 736, "Payments made from the account"), makeSpan(458, 736, "Balance")}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spans := append(slices.Clone(body), c.above...)
+			rows := groupRows(spans, defaultYTolerance)
+			stretches, ok := tableStretches(rows, findTablesByGaps(spans, nil), defaultMinGap)
+			if !ok || len(stretches) != 1 {
+				t.Fatalf("stretches = %v, %v", stretches, ok)
+			}
+			if joined := stretches[0].top == 0; joined != c.joined {
+				t.Errorf("line above joined = %v, want %v", joined, c.joined)
+			}
+		})
+	}
+}
+
 // =====================================================================
 // MaxRowGap
 // =====================================================================

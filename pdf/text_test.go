@@ -3,6 +3,7 @@ package pdf
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -374,5 +375,88 @@ func TestFontSizeIsAHeightWhenTfIsNegative(t *testing.T) {
 				t.Errorf("span runs from %v to %v, want left to right", span.X, span.EndX)
 			}
 		})
+	}
+}
+
+// halfEmFontPDF builds a one-page PDF whose /F1 draws every printable ASCII
+// code half an em wide.
+func halfEmFontPDF(t *testing.T, content string) []byte {
+	t.Helper()
+	widths := make(Array, 95)
+	for i := range widths {
+		widths[i] = 500
+	}
+	return fontPDF(t, Dict{
+		"Type": Name("Font"), "Subtype": Name("Type1"), "BaseFont": Name("HalfEm"),
+		"FirstChar": 32, "LastChar": 126, "Widths": widths,
+	}, content)
+}
+
+// A blank stretch of two em or more inside one string sets cells apart for
+// table detection, whether word spacing, character spacing or a run of spaces
+// draws it. Each piece keeps its own place and blank ends drop off. A narrower
+// stretch, such as a justified word gap, stays inside its cell.
+func TestWideBlankInsideAStringEndsACell(t *testing.T) {
+	for _, tc := range []struct {
+		name, show string
+		want       []string
+	}{
+		{"word spacing", "30 Tw (ab cd) Tj", []string{"ab 72-82", "cd 117-127"}},
+		{"character spacing", "25 Tc (ab) Tj", []string{"a 72-77", "b 102-107"}},
+		{"run of spaces", "(ab     cd) Tj", []string{"ab 72-82", "cd 107-117"}},
+		{"blank at both ends", "30 Tw ( ab ) Tj", []string{"ab 107-117"}},
+		{"justified word gap", "13 Tw (ab cd) Tj", []string{"ab cd 72-110"}},
+		{"short run of spaces", "(ab   cd) Tj", []string{"ab   cd 72-107"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := OpenBytes(halfEmFontPDF(t, "BT /F1 10 Tf 72 700 Td "+tc.show+" ET"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			spans, err := doc.Page(0).TextSpans()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, row := range groupRows(spans, 1) {
+				for _, sp := range row.spans {
+					got = append(got, fmt.Sprintf("%s %.4g-%.4g", sp.Text, sp.X, sp.EndX))
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A table drawn one string per row, with word spacing setting the columns
+// apart, is found with its columns.
+func TestTableDrawnOneStringPerRow(t *testing.T) {
+	doc, err := OpenBytes(halfEmFontPDF(t, "BT /F1 10 Tf 30 Tw 72 700 Td (Item No Cost) Tj "+
+		"0 -14 Td (Bolt 12 1.20) Tj 0 -14 Td (Nuts 40 0.35) Tj "+
+		"0 -14 Td (Pins 07 0.10) Tj 0 -14 Td (Rods 25 2.50) Tj ET"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := doc.Page(0).Tables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	var names []string
+	for _, c := range tables[0].Columns {
+		names = append(names, c.Name)
+	}
+	if want := []string{"Item", "No", "Cost"}; !slices.Equal(names, want) {
+		t.Errorf("columns %q, want %q", names, want)
+	}
+	if got := tables[0].CellText(2, 2); got != "0.10" {
+		t.Errorf("cell (2, 2) = %q, want 0.10", got)
+	}
+	if got := len(tables[0].Rows); got != 4 {
+		t.Errorf("got %d rows, want 4", got)
 	}
 }

@@ -1788,7 +1788,7 @@ func sortSpansByX(spans []TextSpan) {
 // with spans within each row sorted left-to-right by X.
 func groupRows(spans []TextSpan, yTol float64) []tableRow {
 	var rows []tableRow
-	for _, sp := range spans {
+	for _, sp := range splitAtWideSpaces(spans) {
 		found := false
 		for i := range rows {
 			if math.Abs(sp.Y-rows[i].y) < yTol {

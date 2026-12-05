@@ -30,6 +30,59 @@ type TextSpan struct {
 	endY  float64
 
 	repositioned bool
+
+	wideSpaces *[]wideSpace
+}
+
+type wideSpace struct {
+	from, to   int
+	start, end float64
+}
+
+const wideSpaceEms = 2
+
+func splitAtWideSpaces(spans []TextSpan) []TextSpan {
+	if !slices.ContainsFunc(spans, hasWideSpaces) {
+		return spans
+	}
+	split := make([]TextSpan, 0, len(spans))
+	for _, s := range spans {
+		if !hasWideSpaces(s) {
+			split = append(split, s)
+			continue
+		}
+		from, x, width := 0, s.X, s.EndX-s.X
+		for _, w := range *s.wideSpaces {
+			split = appendPiece(split, s, s.Text[from:w.from], x, s.X+w.start*width)
+			from, x = w.to, s.X+w.end*width
+		}
+		split = appendPiece(split, s, s.Text[from:], x, s.EndX)
+	}
+	return split
+}
+
+func hasWideSpaces(s TextSpan) bool {
+	if s.wideSpaces == nil {
+		return false
+	}
+	for _, w := range *s.wideSpaces {
+		if w.to > len(s.Text) || strings.TrimSpace(s.Text[w.from:w.to]) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func isBlank(code string) bool {
+	return code != "" && strings.TrimSpace(code) == ""
+}
+
+func appendPiece(spans []TextSpan, s TextSpan, text string, x, endX float64) []TextSpan {
+	if strings.TrimSpace(text) == "" {
+		return spans
+	}
+	s.Text, s.X, s.EndX, s.wideSpaces = text, x, endX, nil
+	return append(spans, s)
 }
 
 // em is what horizontal distances along the span are judged against: word
@@ -279,36 +332,38 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		return ""
 	}
 
-	decodeString := func(s string) string {
-		raw := []byte(s)
-		umap := toUnicodeMaps[fontName]
+	textCodeBytes := func(umap map[uint16]string, s string) int {
 		// For composite fonts, always use 2-byte.
 		// For simple fonts, detect based on map contents.
 		isTwoByte := isComposite()
-		if !isTwoByte && len(raw) >= 2 {
-			_, isTwoByte = umap[uint16(raw[0])<<8|uint16(raw[1])]
+		if !isTwoByte && len(s) >= 2 {
+			_, isTwoByte = umap[uint16(s[0])<<8|uint16(s[1])]
 		}
+		if umap != nil && isTwoByte && len(s)%2 == 0 {
+			return 2
+		}
+		return 1
+	}
 
-		var result strings.Builder
-		if umap != nil && isTwoByte && len(raw)%2 == 0 {
-			for i := 0; i+1 < len(raw); i += 2 {
-				code := uint16(raw[i])<<8 | uint16(raw[i+1])
-				if u, ok := umap[code]; ok {
-					result.WriteString(u)
-				} else {
-					result.WriteRune(rune(code))
-				}
+	decodeCode := func(umap map[uint16]string, code string) string {
+		if len(code) == 2 {
+			c := uint16(code[0])<<8 | uint16(code[1])
+			if u, ok := umap[c]; ok {
+				return u
 			}
-		} else {
-			for _, b := range raw {
-				if u, ok := umap[uint16(b)]; ok {
-					result.WriteString(u)
-				} else {
-					result.WriteString(decodeByte(b))
-				}
-			}
+			return string(rune(c))
 		}
-		return result.String()
+		if u, ok := umap[uint16(code[0])]; ok {
+			return u
+		}
+		return decodeByte(code[0])
+	}
+
+	penCodeBytes := func(s string) int {
+		if isComposite() && len(s)%2 == 0 {
+			return 2
+		}
+		return 1
 	}
 
 	// codeAdvance is the pen's travel over the character code at s[i], in text
@@ -325,6 +380,25 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		return adv
 	}
 
+	decodeString := func(s string) (text string, widestBlank float64) {
+		umap := toUnicodeMaps[fontName]
+		n := textCodeBytes(umap, s)
+		hScale := th / 100
+		var result strings.Builder
+		var blank float64
+		for i := 0; i+n <= len(s); i += n {
+			code := decodeCode(umap, s[i:i+n])
+			result.WriteString(code)
+			if isBlank(code) {
+				blank += codeAdvance(s, i, n, hScale)
+				continue
+			}
+			widestBlank = max(widestBlank, blank)
+			blank = tc * hScale
+		}
+		return result.String(), max(widestBlank, blank)
+	}
+
 	// advanceTextMatrix walks the pen across s, one character code at a time,
 	// and returns where each glyph sat while a recorder is attached. Redaction
 	// needs exactly that — which codes drew inside a rectangle — and getting it
@@ -335,10 +409,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 	// byte slice they name only when something asked for them.
 	advanceTextMatrix := func(s string) []glyph {
 		hScale := th / 100.0
-		step := 1
-		if isComposite() && len(s)%2 == 0 {
-			step = 2
-		}
+		step := penCodeBytes(s)
 
 		if rec == nil {
 			var total float64
@@ -393,6 +464,48 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			angle
 	}
 
+	wideSpacesIn := func(s string, widestBlank, angle float64) *[]wideSpace {
+		hScale := th / 100
+		wide := wideSpaceEms * math.Abs(fontSize*hScale)
+		if widestBlank < wide || wide == 0 || math.Abs(angle) > angleTolerance {
+			return nil
+		}
+		umap := toUnicodeMaps[fontName]
+		step := penCodeBytes(s)
+		if textCodeBytes(umap, s) != step {
+			return nil
+		}
+		var spaces []wideSpace
+		at, inkAt := 0, 0
+		var pen, blank float64
+		endBlank := func() {
+			if blank >= wide {
+				spaces = append(spaces, wideSpace{from: inkAt, to: at, start: pen - blank, end: pen})
+			}
+		}
+		for i := 0; i+step <= len(s); i += step {
+			code := decodeCode(umap, s[i:i+step])
+			adv := codeAdvance(s, i, step, hScale)
+			if isBlank(code) {
+				blank += adv
+			} else {
+				endBlank()
+				inkAt, blank = at+len(code), tc*hScale
+			}
+			at += len(code)
+			pen += adv
+		}
+		endBlank()
+		if spaces == nil || pen <= 0 {
+			return nil
+		}
+		for i := range spaces {
+			spaces[i].start /= pen
+			spaces[i].end /= pen
+		}
+		return &spaces
+	}
+
 	repositioned := true
 	showString := func(s string) {
 		// The pen advances over every code, whether or not the font gives it a
@@ -400,7 +513,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		// width, and still has glyphs redaction may need to remove.
 		x, y := applyMatrix6(ctm, tm[4], tm[5])
 		height, width, angle := drawnEm()
-		decoded := decodeString(s)
+		decoded, widestBlank := decodeString(s)
 		glyphs := advanceTextMatrix(s)
 		endX, endY := applyMatrix6(ctm, tm[4], tm[5])
 		span := TextSpan{
@@ -414,6 +527,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			angle:        angle,
 			endY:         endY,
 			repositioned: repositioned,
+			wideSpaces:   wideSpacesIn(s, widestBlank, angle),
 		}
 		repositioned = false
 		rec.show(span, glyphs)

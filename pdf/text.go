@@ -386,8 +386,8 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		if angle < -3*math.Pi/4 {
 			angle += 2 * math.Pi
 		}
-		return fontSize * math.Hypot(trm[2], trm[3]),
-			fontSize * th / 100 * math.Hypot(trm[0], trm[1]),
+		return math.Abs(fontSize) * math.Hypot(trm[2], trm[3]),
+			math.Abs(fontSize*th/100) * math.Hypot(trm[0], trm[1]),
 			angle
 	}
 

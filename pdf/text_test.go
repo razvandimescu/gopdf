@@ -354,3 +354,21 @@ func TestFontWidths_Type3WidthsAreInGlyphSpace(t *testing.T) {
 		})
 	}
 }
+
+func TestFontSizeIsAHeightWhenTfIsNegative(t *testing.T) {
+	cases := map[string]string{
+		"flipped page and Tz": "1 0 0 -1 0 792 cm BT /F1 -10 Tf -100 Tz 1 0 0 1 72 92 Tm (Hello) Tj ET",
+		"flipped text matrix": "BT /F1 -10 Tf -100 Tz 1 0 0 -1 72 700 Tm (Hello) Tj ET",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			span := soleSpan(t, contentPDF(t, content))
+			if span.FontSize != 10 || span.emWidth != 10 {
+				t.Errorf("FontSize %v, em width %v, want 10 and 10", span.FontSize, span.emWidth)
+			}
+			if span.EndX <= span.X {
+				t.Errorf("span runs from %v to %v, want left to right", span.X, span.EndX)
+			}
+		})
+	}
+}

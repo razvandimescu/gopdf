@@ -226,7 +226,9 @@ func FindTable(spans []TextSpan, opts *TableOpts) *Table {
 // continue it above and below, so a header set above the data and the
 // wrapped lines of a cell join the table. It replaces the first reading only
 // if it keeps that reading's lines, joins no more of its columns and puts no
-// two figures from different lines in one cell.
+// two figures from different lines in one cell. It may leave out a line that
+// holds only a label in the first column, as FindTableAcrossPages leaves out
+// section labels.
 func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 	if opts != nil && len(opts.Headers) > 0 {
 		t := findTableByHeaders(spans, opts)
@@ -271,6 +273,15 @@ func rereadStretches(rows []tableRow, tables []Table, opts *TableOpts) []Table {
 		}
 	}
 	return out
+}
+
+func isLabel(r Row) bool {
+	texts := filledTexts(r)
+	return len(texts) == 1 && strings.TrimSpace(r.Cells[0].Text) != "" && !isFigure(texts[0])
+}
+
+func filledTexts(r Row) []string {
+	return slices.DeleteFunc(cellTexts(r.Cells), func(s string) bool { return strings.TrimSpace(s) == "" })
 }
 
 func tableStretches(rows []tableRow, tables []Table, minGap float64) ([]stretch, bool) {
@@ -404,7 +415,10 @@ func improves(reread *Table, tables []Table) bool {
 		was := cellsOf(t.Rows)
 		for sp, at := range was {
 			before[sp] = true
-			if _, kept := now[sp]; !kept && (at.row == 0 || sp.Y >= end-defaultYTolerance) {
+			if _, kept := now[sp]; kept || isLabel(t.Rows[at.row]) {
+				continue
+			}
+			if at.row == 0 || sp.Y >= end-defaultYTolerance {
 				return false
 			}
 		}

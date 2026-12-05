@@ -767,7 +767,11 @@ func spanTable(rows ...[][]TextSpan) *Table {
 	for _, cells := range rows {
 		var row Row
 		for _, spans := range cells {
-			row.Cells = append(row.Cells, Cell{Spans: spans})
+			var texts []string
+			for _, sp := range spans {
+				texts = append(texts, sp.Text)
+			}
+			row.Cells = append(row.Cells, Cell{Text: strings.Join(texts, " "), Spans: spans})
 		}
 		tbl.Rows = append(tbl.Rows, row)
 	}
@@ -821,6 +825,35 @@ func TestImproves(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			if got := improves(c.reread, []Table{*lineByLine}); got != c.want {
+				t.Errorf("improves = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestImproves_LinesThatHoldOneValue(t *testing.T) {
+	d1, t1, a1 := makeSpan(50, 700, "01 May"), makeSpan(120, 700, "Card payment"), makeSpan(300, 700, "4.20")
+	t2 := makeSpan(120, 688, "High Street")
+	d3, t3, a3 := makeSpan(50, 664, "02 May"), makeSpan(120, 664, "Salary"), makeSpan(300, 664, "900.00")
+	reread := spanTable(
+		[][]TextSpan{{d1}, {t1, t2}, {a1}},
+		[][]TextSpan{{d3}, {t3}, {a3}},
+	)
+	for name, c := range map[string]struct {
+		line [][]TextSpan
+		want bool
+	}{
+		"leaves out a label in the first column": {[][]TextSpan{{makeSpan(50, 676, "Travel")}, {}, {}}, true},
+		"keeps a figure in the first column":     {[][]TextSpan{{makeSpan(50, 676, "12.00")}, {}, {}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lineByLine := spanTable(
+				[][]TextSpan{{d1}, {t1}, {a1}},
+				[][]TextSpan{{}, {t2}, {}},
+				c.line,
+				[][]TextSpan{{d3}, {t3}, {a3}},
+			)
+			if got := improves(reread, []Table{*lineByLine}); got != c.want {
 				t.Errorf("improves = %v, want %v", got, c.want)
 			}
 		})

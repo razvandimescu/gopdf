@@ -215,6 +215,13 @@ func FindTable(spans []TextSpan, opts *TableOpts) *Table {
 
 // FindTables detects all tables in spans via gap-based auto-detection.
 // When opts.Headers is set, returns at most one table.
+//
+// Each table found is then read again the way FindTableAcrossPages reads a
+// page. The second reading covers the table's lines and the lines that
+// continue it above and below, so a header set above the data and the
+// wrapped lines of a cell join the table. It replaces the first reading only
+// if it keeps that reading's lines, joins no more of its columns and puts no
+// two figures from different lines in one cell.
 func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 	if opts != nil && len(opts.Headers) > 0 {
 		t := findTableByHeaders(spans, opts)
@@ -224,14 +231,240 @@ func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 		return nil
 	}
 	tables := findTablesByGaps(spans, opts)
-	if len(tables) > 0 {
+	if len(tables) == 0 {
+		t := findTableByAnchors(spans, opts)
+		if t == nil {
+			return nil
+		}
+		tables = []Table{*t}
+	}
+	return rereadStretches(groupRows(spans, opts.yTol()), tables, opts)
+}
+
+type stretch struct {
+	top, bottom int
+	tables      []Table
+}
+
+func rereadStretches(rows []tableRow, tables []Table, opts *TableOpts) []Table {
+	stretches, ok := tableStretches(rows, tables, opts.minGap())
+	if !ok {
 		return tables
 	}
-	t := findTableByAnchors(spans, opts)
-	if t != nil {
-		return []Table{*t}
+	reading := copyOpts(opts)
+	reading.AutoTune = true
+	var out []Table
+	for _, s := range stretches {
+		var lines []TextSpan
+		for _, r := range rows[s.top : s.bottom+1] {
+			lines = append(lines, r.spans...)
+		}
+		if t := FindTableAcrossPages([][]TextSpan{lines}, reading); t != nil && improves(t, s.tables) {
+			out = append(out, *t)
+		} else {
+			out = append(out, s.tables...)
+		}
 	}
-	return nil
+	return out
+}
+
+func tableStretches(rows []tableRow, tables []Table, minGap float64) ([]stretch, bool) {
+	rowOf := map[TextSpan]int{}
+	for i, r := range rows {
+		for _, sp := range r.spans {
+			rowOf[sp] = i
+		}
+	}
+	var stretches []stretch
+	for _, t := range tables {
+		first, last := len(rows), -1
+		for sp := range cellsOf(t.Rows) {
+			if i, ok := rowOf[sp]; ok {
+				first, last = min(first, i), max(last, i)
+			}
+		}
+		if last < 0 {
+			return nil, false
+		}
+		top, bottom := max(first-1, 0), last
+		pitch := make([]float64, 0, last-top)
+		for i := top; i < last; i++ {
+			pitch = append(pitch, rows[i].y-rows[i+1].y)
+		}
+		if len(pitch) > 0 {
+			limit := upperMedian(pitch) * blockGapRatio
+			for top > 0 && rows[top-1].y-rows[top].y <= limit {
+				top--
+			}
+			bottom = lastRecordBelow(rows, last, limit, columnBands(t), minGap)
+		}
+		if n := len(stretches) - 1; n >= 0 && top <= stretches[n].bottom {
+			stretches[n].top = min(stretches[n].top, top)
+			stretches[n].bottom = max(stretches[n].bottom, bottom)
+			stretches[n].tables = append(stretches[n].tables, t)
+			continue
+		}
+		stretches = append(stretches, stretch{top, bottom, []Table{t}})
+	}
+	return stretches, true
+}
+
+func columnBands(t Table) [][2]float64 {
+	bands := make([][2]float64, len(t.Columns))
+	for i := range bands {
+		bands[i] = [2]float64{math.Inf(1), math.Inf(-1)}
+	}
+	for _, r := range t.Rows {
+		for ci, c := range r.Cells {
+			for _, sp := range c.Spans {
+				bands[ci] = [2]float64{min(bands[ci][0], sp.X), max(bands[ci][1], sp.end())}
+			}
+		}
+	}
+	return bands
+}
+
+func lastRecordBelow(rows []tableRow, last int, limit float64, bands [][2]float64, minGap float64) int {
+	bottom := last
+	for i := last + 1; i < len(rows) && rows[i-1].y-rows[i].y <= limit; i++ {
+		fits, pastFirst := onColumns(rows[i], bands, minGap)
+		if !fits {
+			break
+		}
+		if pastFirst {
+			bottom = i
+		}
+	}
+	return bottom
+}
+
+func onColumns(row tableRow, bands [][2]float64, minGap float64) (fits, pastFirst bool) {
+	for _, seg := range gapSegments(row.spans, minGap) {
+		crossed, most, at := 0, 0.0, -1
+		for ci, b := range bands {
+			overlap := min(seg[1], b[1]) - max(seg[0], b[0])
+			if overlap > anchorClusterTol {
+				crossed++
+			}
+			if overlap > most {
+				most, at = overlap, ci
+			}
+		}
+		if crossed > 1 {
+			return false, false
+		}
+		pastFirst = pastFirst || at > 0
+	}
+	return true, pastFirst
+}
+
+func gapSegments(spans []TextSpan, minGap float64) [][2]float64 {
+	var segs [][2]float64
+	for _, sp := range spans {
+		if n := len(segs) - 1; n >= 0 && sp.X-segs[n][1] <= minGap {
+			segs[n][1] = max(segs[n][1], sp.end())
+			continue
+		}
+		segs = append(segs, [2]float64{sp.X, sp.end()})
+	}
+	return segs
+}
+
+type cellPos struct{ row, col int }
+
+func cellsOf(rows []Row) map[TextSpan]cellPos {
+	cells := map[TextSpan]cellPos{}
+	for ri, r := range rows {
+		for ci, c := range r.Cells {
+			for _, sp := range c.Spans {
+				cells[sp] = cellPos{ri, ci}
+			}
+		}
+	}
+	return cells
+}
+
+func improves(reread *Table, tables []Table) bool {
+	if stacksFigures(reread.Rows) {
+		return false
+	}
+	now := cellsOf(reread.Rows)
+	end := math.Inf(1)
+	for sp := range now {
+		end = min(end, sp.Y)
+	}
+	changed := false
+	before := map[TextSpan]bool{}
+	for _, t := range tables {
+		was := cellsOf(t.Rows)
+		for sp, at := range was {
+			before[sp] = true
+			if _, kept := now[sp]; !kept && (at.row == 0 || sp.Y >= end-defaultYTolerance) {
+				return false
+			}
+		}
+		if joinedColumns(reread.Rows, was, was) > joinedColumns(t.Rows, was, now) {
+			return false
+		}
+		changed = changed || joinsLines(reread.Rows, was)
+	}
+	for sp := range now {
+		changed = changed || !before[sp]
+	}
+	return changed
+}
+
+func joinedColumns(rows []Row, lines, columns map[TextSpan]cellPos) int {
+	n := 0
+	for _, r := range rows {
+		for _, c := range r.Cells {
+			onLine, inColumn := map[int]bool{}, map[cellPos]bool{}
+			for _, sp := range c.Spans {
+				line, onAny := lines[sp]
+				col, inAny := columns[sp]
+				if onAny && inAny {
+					onLine[line.row] = true
+					inColumn[cellPos{line.row, col.col}] = true
+				}
+			}
+			n += len(inColumn) - len(onLine)
+		}
+	}
+	return n
+}
+
+func joinsLines(rows []Row, lines map[TextSpan]cellPos) bool {
+	for _, r := range rows {
+		seen := map[int]bool{}
+		for _, c := range r.Cells {
+			for _, sp := range c.Spans {
+				if line, ok := lines[sp]; ok {
+					seen[line.row] = true
+				}
+			}
+		}
+		if len(seen) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func stacksFigures(rows []Row) bool {
+	for _, r := range rows {
+		for _, c := range r.Cells {
+			top, bottom := math.Inf(-1), math.Inf(1)
+			for _, sp := range c.Spans {
+				if text := strings.TrimSpace(sp.Text); text != "" && isAllNumeric(text) {
+					top, bottom = max(top, sp.Y), min(bottom, sp.Y)
+				}
+			}
+			if top-bottom > defaultYTolerance {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // FindTableAcrossPages detects a table spanning multiple pages.

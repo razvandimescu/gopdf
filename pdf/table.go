@@ -564,6 +564,7 @@ func autoTuneExtract(pages [][]TextSpan, headers []string, colOverrides []Column
 
 	var best *Table
 	bestScore := -1.0
+	piles := -1
 
 	for _, mg := range tuneMergeGaps {
 		for _, mrg := range tuneMaxRowGaps {
@@ -576,6 +577,11 @@ func autoTuneExtract(pages [][]TextSpan, headers []string, colOverrides []Column
 			if t == nil {
 				continue
 			}
+			if piles < 0 {
+				piles = figurePiles(t)
+			} else if figurePiles(t) > piles {
+				continue
+			}
 			s := scoreTable(t)
 			if s > bestScore {
 				bestScore = s
@@ -584,6 +590,24 @@ func autoTuneExtract(pages [][]TextSpan, headers []string, colOverrides []Column
 		}
 	}
 	return best
+}
+
+func figurePiles(t *Table) int {
+	n := 0
+	for _, r := range t.Rows {
+		for _, c := range r.Cells {
+			figures := 0
+			for _, f := range strings.Fields(c.Text) {
+				if isAllNumeric(f) && strings.ContainsAny(f, "0123456789") {
+					figures++
+				}
+			}
+			if figures > 1 {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 // detectAnchorColumn returns the leftmost column's name when the layout has

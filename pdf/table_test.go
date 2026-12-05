@@ -2077,3 +2077,23 @@ func TestFindTableAcrossPages_SummaryAboveTheTransactions(t *testing.T) {
 	assertColumns(t, tbl, "Date", "Details", "Paid out", "Paid in")
 	assertCells(t, tbl, []map[string]string{{"Details": "Salary", "Paid in": "50.00"}})
 }
+
+func TestFindTableAcrossPages_MergeDoesNotPileFigures(t *testing.T) {
+	xs := []float64{50, 200, 280, 360}
+	page := slices.Concat(
+		rowsAt(700, 12, xs, []string{"Details", "Cash", "Card", "Transfer"}),
+		rowsAt(688, 12, xs,
+			[]string{"Rent", "", "", "500.00"},
+			[]string{"Fuel", "", "40.00", ""},
+			[]string{"Lunch", "12.50", "", ""},
+			[]string{"Books", "", "25.00", ""},
+			[]string{"Taxi", "18.00", "", ""},
+			[]string{"Gym", "", "", "30.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Details", "Cash", "Card", "Transfer")
+	if len(tbl.Rows) != 6 {
+		t.Fatalf("got %d rows, want 6", len(tbl.Rows))
+	}
+	assertCells(t, tbl, []map[string]string{{"Details": "Rent", "Transfer": "500.00"}})
+}

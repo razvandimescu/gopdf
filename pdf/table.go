@@ -22,6 +22,7 @@ const (
 	anchorMinColSpacing  = 20.0 // min X-distance between anchor columns (filters char-level spans)
 	anchorMaxColumns     = 10   // reject anchor detection with more columns than this
 	headerDedupXTol      = 1.0  // X-distance for deduplicating header spans
+	maxStraddlingRows    = 3
 
 	minAnchorRows          = 10   // min raw rows before anchor-layout detection applies
 	anchorContinuationFrac = 0.2  // min fraction of rows with an empty key column to treat as multi-line records
@@ -769,7 +770,7 @@ func scoreTable(t *Table) float64 {
 	return rowScore * fillRate * fillRate
 }
 
-// discoverAnchorsAcrossPages scans pages for the most header-like row,
+// discoverAnchorsAcrossPages scans pages for the best-filled header row,
 // then computes data X clusters across all pages and maps header names
 // onto data clusters by positional zone. This handles PDFs where header
 // X positions don't align with data X positions (e.g. BCR statements).
@@ -777,31 +778,32 @@ func discoverAnchorsAcrossPages(pages [][]TextSpan, opts *TableOpts) []Column {
 	yTol := opts.yTol()
 	minCols := opts.minCols()
 
-	// Step 1: find the best header row (by text characteristics).
-	var bestHeaderCols []Column
-	bestScore := 0
-	bestLen := math.MaxInt
+	// Step 1: find the header row whose columns the rows below fill best.
+	var best headerChoice
 
 	var allRows []tableRow
 	for _, spans := range pages {
 		rows := groupRows(spans, yTol)
 		allRows = append(allRows, rows...)
-		for _, row := range rows {
-			cols := scoreHeaderRow(row, anchorMinColSpacing)
-			if len(cols) < minCols || mostlyFragments(cols) {
+		lines := make([][]TextSpan, len(rows))
+		for i, row := range rows {
+			lines[i] = phrases(row.spans)
+		}
+		for i, row := range rows {
+			cols := scoreHeaderRow(row, lines[i+1:], anchorMinColSpacing)
+			if len(cols) < minCols {
 				continue
 			}
-			totalLen := 0
-			for _, c := range cols {
-				totalLen += len(c.Name)
+			c := headerChoice{cols: cols, fill: fillUnder(lines[i+1:], cols, minCols)}
+			if mostlyFragments(cols) && !c.fill.full(len(cols)) {
+				continue
 			}
-			if len(cols) > bestScore || (len(cols) == bestScore && totalLen < bestLen) {
-				bestScore = len(cols)
-				bestLen = totalLen
-				bestHeaderCols = cols
+			if c.fill.cells > 0 && c.beats(best) {
+				best = c
 			}
 		}
 	}
+	bestHeaderCols := best.cols
 	if bestHeaderCols == nil {
 		return nil
 	}
@@ -835,10 +837,11 @@ func discoverAnchorsAcrossPages(pages [][]TextSpan, opts *TableOpts) []Column {
 	// Step 3: map header names to data anchors by positional zone,
 	// falling back to the header X positions directly.
 	cols := bestHeaderCols
+	full := best.fill.full(len(bestHeaderCols))
 	if len(dataAnchors) >= minCols {
 		if mapped := mapHeadersToAnchors(bestHeaderCols, dataAnchors); mapped != nil {
 			cols = mapped
-		} else if hasFragment(bestHeaderCols) {
+		} else if hasFragment(bestHeaderCols) && !full {
 			// The data does not corroborate this header layout, so the
 			// header row has to speak for itself, and a fragment in it
 			// means it cannot.
@@ -847,7 +850,7 @@ func discoverAnchorsAcrossPages(pages [][]TextSpan, opts *TableOpts) []Column {
 	}
 	// Mapping can drop or merge columns, so hold the result to the same
 	// standard as the candidate: enough columns, and named like headings.
-	if len(cols) < minCols || mostlyFragments(cols) {
+	if len(cols) < minCols || mostlyFragments(cols) && !full {
 		return nil
 	}
 	return cols
@@ -898,20 +901,218 @@ func mapHeadersToAnchors(headers []Column, anchors []xCluster) []Column {
 }
 
 // scoreHeaderRow returns columns if the row looks like a table header:
-// multiple short non-numeric spans spaced at least minSpacing apart.
-func scoreHeaderRow(row tableRow, minSpacing float64) []Column {
+// multiple short non-numeric phrases spaced at least minSpacing apart, each
+// phrase split where the rows below break into columns.
+func scoreHeaderRow(row tableRow, below [][]TextSpan, minSpacing float64) []Column {
 	var cols []Column
-	for _, sp := range row.spans {
-		text := strings.TrimSpace(sp.Text)
-		if !isHeaderText(text) {
-			continue
+	for _, group := range phraseGroups(row.spans) {
+		for _, part := range splitWhereRowsBreak(group, below) {
+			sp := joinSpans(part)
+			text := strings.TrimSpace(sp.Text)
+			if !isHeaderText(text) {
+				continue
+			}
+			if len(cols) > 0 && sp.X-cols[len(cols)-1].X < minSpacing {
+				continue
+			}
+			cols = append(cols, Column{Name: text, X: sp.X, end: sp.end()})
 		}
-		if len(cols) > 0 && sp.X-cols[len(cols)-1].X < minSpacing {
-			continue
-		}
-		cols = append(cols, Column{Name: text, X: sp.X, end: sp.end()})
 	}
 	return cols
+}
+
+func phrases(spans []TextSpan) []TextSpan {
+	groups := phraseGroups(spans)
+	out := make([]TextSpan, len(groups))
+	for i, g := range groups {
+		out[i] = joinSpans(g)
+	}
+	return out
+}
+
+func phraseGroups(spans []TextSpan) [][]TextSpan {
+	var groups [][]TextSpan
+	for _, sp := range spans {
+		if n := len(groups) - 1; n >= 0 && wordApart(groups[n][len(groups[n])-1], sp) {
+			groups[n] = append(groups[n], sp)
+			continue
+		}
+		groups = append(groups, []TextSpan{sp})
+	}
+	return groups
+}
+
+func wordApart(prev, cur TextSpan) bool {
+	if cur.X-prev.end() < -letterGap(cur.em()) {
+		return false
+	}
+	typed := len(prev.Text) - len(strings.TrimRight(prev.Text, " ")) + len(cur.Text) - len(strings.TrimLeft(cur.Text, " "))
+	return len(spanGap(prev, cur)) < columnGapRuns && typed < columnGapRuns
+}
+
+func joinSpans(group []TextSpan) TextSpan {
+	out := group[0]
+	for i := 1; i < len(group); i++ {
+		out.Text += spanGap(group[i-1], group[i]) + group[i].Text
+		out.EndX = max(out.end(), group[i].end())
+	}
+	return out
+}
+
+func splitWhereRowsBreak(group []TextSpan, below [][]TextSpan) [][]TextSpan {
+	var parts [][]TextSpan
+	start := 0
+	lo, hi := group[0].X, group[len(group)-1].end()
+	for j := 1; j < len(group); j++ {
+		if rowsBreak(below, (group[j-1].end()+group[j].X)/2, lo, hi) {
+			parts = append(parts, group[start:j])
+			start = j
+		}
+	}
+	return append(parts, group[start:])
+}
+
+func rowsBreak(lines [][]TextSpan, x, lo, hi float64) bool {
+	breaks, across := 0, 0
+	for _, line := range lines {
+		left, right, crossed := false, false, false
+		for _, p := range line {
+			switch {
+			case p.end() <= lo || p.X >= hi:
+			case p.X < x && p.end() > x:
+				crossed = true
+			case p.end() <= x:
+				left = true
+			default:
+				right = true
+			}
+		}
+		switch {
+		case crossed:
+			across++
+		case left && right:
+			breaks++
+		}
+	}
+	return breaks > across
+}
+
+type columnFill struct {
+	rows    int
+	cells   int
+	values  int
+	columns int
+}
+
+func (f columnFill) severalRows() bool {
+	return f.rows >= 2
+}
+
+func (f columnFill) full(ncols int) bool {
+	return f.severalRows() && 2*f.values >= f.rows*ncols
+}
+
+func fillUnder(lines [][]TextSpan, cols []Column, minCols int) columnFill {
+	var f columnFill
+	filled := make(map[int]bool)
+	straddling := 0
+	for _, line := range lines {
+		if f.values > 0 && headerLine(line, minCols) {
+			break
+		}
+		hit, value, ok := fillLine(line, cols)
+		if !ok {
+			if straddling++; straddling >= maxStraddlingRows {
+				break
+			}
+			continue
+		}
+		straddling = 0
+		if len(hit) < 2 {
+			continue
+		}
+		f.rows++
+		f.cells += len(hit)
+		f.values += len(value)
+		for i := range hit {
+			filled[i] = true
+		}
+	}
+	f.columns = len(filled)
+	return f
+}
+
+func fillLine(line []TextSpan, cols []Column) (hit, value map[int]bool, ok bool) {
+	hit = make(map[int]bool)
+	value = make(map[int]bool)
+	for _, p := range line {
+		over := headingsOver(p, cols)
+		if len(over) > 1 {
+			return nil, nil, false
+		}
+		for _, i := range over {
+			hit[i] = true
+			if !isHeaderText(strings.TrimSpace(p.Text)) {
+				value[i] = true
+			}
+		}
+	}
+	return hit, value, true
+}
+
+func headerLine(line []TextSpan, minCols int) bool {
+	if len(line) < minCols {
+		return false
+	}
+	for _, p := range line {
+		if !isHeaderText(strings.TrimSpace(p.Text)) {
+			return false
+		}
+	}
+	return true
+}
+
+func headingsOver(p TextSpan, cols []Column) []int {
+	var over []int
+	for i, c := range cols {
+		end := c.end
+		if i+1 < len(cols) {
+			end = min(end, cols[i+1].X)
+		}
+		if p.X < end && c.X < p.end() {
+			over = append(over, i)
+		}
+	}
+	return over
+}
+
+type headerChoice struct {
+	cols []Column
+	fill columnFill
+}
+
+func (c headerChoice) nameLen() int {
+	n := 0
+	for _, col := range c.cols {
+		n += len(col.Name)
+	}
+	return n
+}
+
+func (c headerChoice) beats(o headerChoice) bool {
+	if c.fill.severalRows() != o.fill.severalRows() {
+		return c.fill.severalRows()
+	}
+	if c.fill.columns != o.fill.columns {
+		return c.fill.columns > o.fill.columns
+	}
+	if len(c.cols) != len(o.cols) {
+		return len(c.cols) > len(o.cols)
+	}
+	if c.fill.cells != o.fill.cells {
+		return c.fill.cells > o.fill.cells
+	}
+	return c.nameLen() < o.nameLen()
 }
 
 // =====================================================================
@@ -932,7 +1133,11 @@ func findPageHeaders(spans []TextSpan, opts *TableOpts) (*pageHeaders, bool) {
 	yTol := opts.yTol()
 	rows := groupRows(spans, yTol)
 
-	hi, hEnd, ok := findHeaderRows(rows, opts.Headers)
+	phraseRows := make([]tableRow, len(rows))
+	for i, row := range rows {
+		phraseRows[i] = tableRow{y: row.y, yBottom: row.yBottom, spans: phrases(row.spans)}
+	}
+	hi, hEnd, ok := findHeaderRows(phraseRows, opts.Headers)
 	if !ok {
 		return nil, false
 	}

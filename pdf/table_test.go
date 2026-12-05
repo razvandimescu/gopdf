@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1904,4 +1905,158 @@ func TestFindTableAcrossPages_GlyphByGlyphLineIsNotAHeader(t *testing.T) {
 	if tbl := FindTableAcrossPages([][]TextSpan{pageSpans(t, page)}, &TableOpts{AutoTune: true}); tbl != nil {
 		t.Errorf("found a table in one line of text, columns %v", tbl.Columns)
 	}
+}
+
+type at struct {
+	x    float64
+	text string
+}
+
+func spansAt(y float64, cells ...at) []TextSpan {
+	spans := make([]TextSpan, len(cells))
+	for i, c := range cells {
+		spans[i] = makeSpan(c.x, y, c.text)
+	}
+	return spans
+}
+
+func rowsAt(y, pitch float64, xs []float64, rows ...[]string) []TextSpan {
+	var spans []TextSpan
+	for r, row := range rows {
+		for i, text := range row {
+			if text != "" {
+				spans = append(spans, makeSpan(xs[i], y-float64(r)*pitch, text))
+			}
+		}
+	}
+	return spans
+}
+
+func autoTable(page []TextSpan) *Table {
+	return FindTableAcrossPages([][]TextSpan{page}, &TableOpts{AutoTune: true})
+}
+
+func assertColumns(t *testing.T, tbl *Table, want ...string) {
+	t.Helper()
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	var got []string
+	for _, c := range tbl.Columns {
+		got = append(got, c.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("columns = %q, want %q", got, want)
+	}
+}
+
+func TestFindTableAcrossPages_HeadingsSplitIntoWords(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{50, "Item"}, at{77, "Code"}, at{150, "Unit"}, at{177, "Price"}, at{250, "Line"}, at{277, "Total"}),
+		rowsAt(680, 20, []float64{50, 150, 250},
+			[]string{"AB-100", "4.50", "9.00"},
+			[]string{"CD-200", "2.25", "6.75"},
+			[]string{"EF-300", "1.10", "1.10"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Item Code", "Unit Price", "Line Total")
+	assertCells(t, tbl, []map[string]string{{"Item Code": "AB-100", "Line Total": "9.00"}})
+}
+
+func TestPhrases_TwoTypedSpacesSeparateHeadings(t *testing.T) {
+	got := phrases(spansAt(700, at{50, "Code  "}, at{89, "Description  "}, at{170, "Amount"}))
+	if len(got) != 3 {
+		t.Fatalf("got %d phrases, want 3", len(got))
+	}
+}
+
+func TestFindTableAcrossPages_RowWithoutDataUnderItIsNotTheHeader(t *testing.T) {
+	page := slices.Concat(
+		spansAt(760, at{50, "Phone"}, at{150, "Email"}, at{250, "Website"}, at{350, "Reg No"}),
+		spansAt(700, at{95, "Date"}, at{190, "Reference"}, at{300, "Amount"}),
+		rowsAt(680, 20, []float64{95, 190, 300},
+			[]string{"5 Jan", "R-1001", "12.50"},
+			[]string{"6 Jan", "R-1002", "8.75"},
+			[]string{"7 Jan", "R-1003", "30.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Date", "Reference", "Amount")
+	assertCells(t, tbl, []map[string]string{{"Reference": "R-1001", "Amount": "12.50"}})
+}
+
+func TestFindTableAcrossPages_ShortHeadingsOverFigures(t *testing.T) {
+	xs := []float64{50, 120, 190, 260}
+	page := slices.Concat(
+		rowsAt(700, 20, xs, []string{"No", "Qty", "Net", "VAT"}),
+		rowsAt(680, 20, xs,
+			[]string{"1", "2", "10.00", "2.00"},
+			[]string{"2", "5", "25.00", "5.00"},
+			[]string{"3", "1", "4.00", "0.80"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "No", "Qty", "Net", "VAT")
+	assertCells(t, tbl, []map[string]string{{"Qty": "2", "Net": "10.00"}})
+}
+
+func TestFindTableAcrossPages_FragmentHeadingOverFilledColumns(t *testing.T) {
+	page := spansAt(700, at{50, "No"}, at{100, "Description"}, at{250, "Quantity"}, at{350, "Price"})
+	for r, row := range [][]string{
+		{"1", "Bolt", "5", "1.20"},
+		{"2", "Washer", "10", "0.40"},
+		{"3", "Nut", "250", "0.15"},
+		{"4", "Bracket", "1000", "2.60"},
+	} {
+		page = append(page, spansAt(680-float64(r)*20,
+			at{50, row[0]}, at{100, row[1]}, at{280 - float64(len(row[2]))*6, row[2]}, at{350, row[3]})...)
+	}
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "No", "Description", "Quantity", "Price")
+	assertCells(t, tbl, []map[string]string{{"Description": "Bolt", "Quantity": "5", "Price": "1.20"}})
+}
+
+func TestFindTableAcrossPages_TightHeadingsSplitWhereTheDataBreaks(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{50, "Country"}, at{150, "Gross"}, at{183, "issues"}, at{222, "Redemptions"}, at{330, "Balance"}),
+		rowsAt(680, 20, []float64{50, 180, 250, 330},
+			[]string{"France", "120.5", "80.25", "40.25"},
+			[]string{"Spain", "95.0", "60.50", "34.50"},
+			[]string{"Italy", "70.0", "20.00", "50.00"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Country", "Gross issues", "Redemptions", "Balance")
+	assertCells(t, tbl, []map[string]string{{"Gross issues": "120.5", "Redemptions": "80.25"}})
+}
+
+func TestFindTableAcrossPages_GroupLabelUnderTheHeader(t *testing.T) {
+	xs := []float64{50, 200, 330}
+	prose := "this paragraph runs across the whole width of the page"
+	page := slices.Concat(
+		rowsAt(780, 20, xs, []string{"North", "South", "East"}),
+		rowsAt(760, 15, []float64{50}, []string{prose}, []string{prose}, []string{prose}),
+		rowsAt(700, 20, xs, []string{"Region", "Sales", "Cost"}),
+		rowsAt(685, 13, []float64{50}, []string{"Retail and wholesale channels"}, []string{"including online sales totals"}),
+		rowsAt(655, 15, xs,
+			[]string{"Shops", "120", "80"},
+			[]string{"Online", "95", "40"},
+			[]string{"Trade", "60", "35"},
+			[]string{"Export", "30", "20"}),
+	)
+	assertColumns(t, autoTable(page), "Region", "Sales", "Cost")
+}
+
+func TestFindTableAcrossPages_SummaryAboveTheTransactions(t *testing.T) {
+	xs := []float64{50, 150, 250, 350}
+	page := slices.Concat(
+		rowsAt(760, 20, xs,
+			[]string{"Opening", "Paid out", "Paid in", "Closing"},
+			[]string{"100.00", "20.00", "50.00", "130.00"}),
+		rowsAt(700, 20, xs,
+			[]string{"Date", "Details", "Paid out", "Paid in"},
+			[]string{"1 Mar", "Salary", "", "50.00"},
+			[]string{"2 Mar", "Refund", "", "12.00"},
+			[]string{"3 Mar", "Interest", "", "0.40"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "Date", "Details", "Paid out", "Paid in")
+	assertCells(t, tbl, []map[string]string{{"Details": "Salary", "Paid in": "50.00"}})
 }

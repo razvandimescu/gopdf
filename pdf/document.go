@@ -77,19 +77,24 @@ func (d *Document) Page(n int) *Page {
 
 // Text extracts all text from all pages, joined by newlines.
 func (d *Document) Text() (string, error) {
-	var result string
+	return d.joinPages((*Page).Text)
+}
+
+// LayoutText extracts all pages as Page.LayoutText does, joined by newlines.
+func (d *Document) LayoutText() (string, error) {
+	return d.joinPages((*Page).LayoutText)
+}
+
+func (d *Document) joinPages(read func(*Page) (string, error)) (string, error) {
+	texts := make([]string, len(d.pages))
 	for i := range d.pages {
-		p := d.Page(i)
-		text, err := p.Text()
+		text, err := read(d.Page(i))
 		if err != nil {
 			return "", fmt.Errorf("page %d: %w", i+1, err)
 		}
-		if i > 0 {
-			result += "\n"
-		}
-		result += text
+		texts[i] = text
 	}
-	return result, nil
+	return strings.Join(texts, "\n"), nil
 }
 
 // Page represents a single PDF page.
@@ -124,6 +129,16 @@ func (p *Page) Text() (string, error) {
 		texts[i] = line.Text
 	}
 	return strings.Join(texts, "\n"), nil
+}
+
+// LayoutText returns the page's text with its layout kept, as LayoutLines
+// renders it.
+func (p *Page) LayoutText() (string, error) {
+	spans, err := p.TextSpans()
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(LayoutLines(spans), "\n"), nil
 }
 
 // Tables auto-detects all tables on this page.

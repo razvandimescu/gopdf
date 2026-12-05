@@ -76,6 +76,7 @@ only one that pairs that with table extraction, under a permissive licence.
 - Multi-page table support with automatic header re-detection
 - Text extraction with X/Y coordinates, font name, and font size
 - Line reconstruction with gap-derived word spacing
+- Layout text that keeps columns and rows in place (`LayoutText`)
 - Text search returning bounding rectangles
 - PDF merge with page selection and size constraints (fail/truncate/shrink with JPEG recompression)
 - Text overlay (Helvetica, configurable size and color)
@@ -147,6 +148,19 @@ for i := 0; i < doc.NumPages(); i++ {
 // Y=732: Quote Name: Northgate Academy
 // Y=710: Company: Nova Facilities
 // ...
+```
+
+### Text with its layout
+
+`LayoutText` starts every run of text at the column its position on the page gives, so a value sits under its heading and blocks set side by side stay side by side. A cell set a little above or below its row stays on the row. `Text` is unchanged.
+
+```go
+text, _ := doc.LayoutText()
+fmt.Println(text)
+// Output:
+// Code                    Description                                                     Qty        Price
+// AB1002                  ACME basin unit 600mm 2                                          1         120.50
+//                         Door wall hung
 ```
 
 ### Table extraction
@@ -691,6 +705,7 @@ pdf/
   document.go   Public API (Document, Page)
   reader.go     PDF structure: xref, streams, object resolution, fonts, CMap
   text.go       Content stream -> positioned text spans -> line reconstruction
+  layout.go     Layout text: rows within half an em, runs placed at their columns
   table.go      Table detection: header anchors, gap-based auto-detect, multi-page
   writer.go     PDF object serializer, xref generation, FlateDecode compression
   merge.go      PDF merge: size constraints (fail/truncate/shrink), stream dedup, JPEG recompression

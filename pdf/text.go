@@ -28,6 +28,8 @@ type TextSpan struct {
 	// extractor, which read left to right.
 	angle float64
 	endY  float64
+
+	repositioned bool
 }
 
 // em is what horizontal distances along the span are judged against: word
@@ -391,6 +393,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			angle
 	}
 
+	repositioned := true
 	showString := func(s string) {
 		// The pen advances over every code, whether or not the font gives it a
 		// Unicode meaning: a string that decodes to nothing still occupies its
@@ -401,16 +404,18 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		glyphs := advanceTextMatrix(s)
 		endX, endY := applyMatrix6(ctm, tm[4], tm[5])
 		span := TextSpan{
-			X:        x,
-			Y:        y,
-			EndX:     endX,
-			FontSize: height,
-			Font:     fontName,
-			Text:     decoded,
-			emWidth:  width,
-			angle:    angle,
-			endY:     endY,
+			X:            x,
+			Y:            y,
+			EndX:         endX,
+			FontSize:     height,
+			Font:         fontName,
+			Text:         decoded,
+			emWidth:      width,
+			angle:        angle,
+			endY:         endY,
+			repositioned: repositioned,
 		}
+		repositioned = false
 		rec.show(span, glyphs)
 		if decoded != "" {
 			spans = append(spans, span)
@@ -470,6 +475,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 
 		switch op {
 		case "BT":
+			repositioned = true
 			tm = identity
 			lm = identity
 
@@ -506,6 +512,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "Td":
+			repositioned = true
 			// tx ty Td — move to next line (PDF spec 9.4.2).
 			if len(stack) >= 2 {
 				tx := asFloat(stack[len(stack)-2])
@@ -515,6 +522,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "TD":
+			repositioned = true
 			// tx ty TD — same as: -ty TL; tx ty Td
 			if len(stack) >= 2 {
 				tx := asFloat(stack[len(stack)-2])
@@ -525,6 +533,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "Tm":
+			repositioned = true
 			// a b c d e f Tm — set text matrix directly.
 			if len(stack) >= 6 {
 				n := len(stack)
@@ -537,6 +546,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "T*":
+			repositioned = true
 			// Move to start of next line — equivalent to 0 -tl Td.
 			lm = matMul6(translateMatrix(0, -tl), lm)
 			tm = lm
@@ -549,6 +559,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "'":
+			repositioned = true
 			// T* then Tj.
 			lm = matMul6(translateMatrix(0, -tl), lm)
 			tm = lm
@@ -559,6 +570,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			}
 
 		case "\"":
+			repositioned = true
 			// aw ac string " — set word/char spacing, T*, Tj.
 			if len(stack) >= 3 {
 				tw = asFloat(stack[len(stack)-3])
@@ -896,10 +908,19 @@ func spanGap(prev, cur TextSpan) string {
 	}
 	// Relative to the size, so letter-spacing is not taken for word breaks:
 	// tracking of 0.7pt on an 8pt em is still one word.
-	if gap > letterGap(em) {
+	if gap > letterGap(em) || cur.repositioned && gap > em*repositionedWordGap && canBreakBetween(prev, cur) {
 		return " "
 	}
 	return ""
+}
+
+const repositionedWordGap = 0.10
+
+func canBreakBetween(prev, cur TextSpan) bool {
+	if strings.HasSuffix(prev.Text, " ") || strings.HasPrefix(cur.Text, " ") {
+		return false
+	}
+	return utf8.RuneCountInString(prev.Text) > 1 || utf8.RuneCountInString(cur.Text) > 1
 }
 
 func letterGap(em float64) float64 {

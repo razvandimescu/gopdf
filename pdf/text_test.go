@@ -175,6 +175,10 @@ func TestWordGapsFollowTheDrawnSize(t *testing.T) {
 		{"left of the origin",
 			"BT /F1 12 Tf -500 700 Td [(RAI981) -300 (WCH981)] TJ ET",
 			"RAI981 WCH981"},
+		{"column placed close", "BT /F1 10 Tf 72 700 Td (12) Tj 12.42 0 Td (EA) Tj ET", "12 EA"},
+		{"kerned as close", "BT /F1 10 Tf 72 700 Td [(Ker) -130 (ning)] TJ ET", "Kerning"},
+		{"letters placed one at a time", "BT /F1 10 Tf 72 700 Td (a) Tj 6.86 0 Td (b) Tj ET", "ab"},
+		{"space drawn before the column", "BT /F1 10 Tf 72 700 Td (Page 2 of) Tj 44.06 0 Td ( 7) Tj ET", "Page 2 of 7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := contentPDF(t, tc.content)

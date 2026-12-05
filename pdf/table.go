@@ -1566,6 +1566,10 @@ func traceCorridors(rows []tableRow, minGap float64) []corridor {
 				c.lo, c.hi = max(c.lo, gaps[j].lo), min(c.hi, gaps[j].hi)
 				c.rows = append(c.rows, i)
 			case c.hi <= left || c.lo >= right:
+			case left <= c.lo && c.hi-right > minGap:
+				c.lo = right
+			case right >= c.hi && left-c.lo > minGap:
+				c.hi = left
 			default:
 				c.blocked = true
 				done = append(done, c)

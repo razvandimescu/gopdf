@@ -445,6 +445,31 @@ func TestFindTables_TwoColumnLabelsAndFigures(t *testing.T) {
 	}
 }
 
+func TestFindTables_TextReachingIntoAGapNarrowsIt(t *testing.T) {
+	spans := gridRows(700, 12, []float64{40, 140, 380, 470},
+		[]string{"Date", "Details", "Debit", "Credit"},
+		[]string{"02 Mar", "Card payment", "12.50", ""},
+		[]string{"", "Corner shop purchase ref 1", "", ""},
+		[]string{"03 Mar", "Salary", "", "1500.00"},
+		[]string{"", "Monthly pay from employer", "", ""},
+		[]string{"04 Mar", "Transfer", "200.00", ""},
+		[]string{"", "To savings account", "", ""},
+		[]string{"05 Mar", "Refund", "", "45.00"},
+	)
+
+	tables := findTablesByGaps(spans, nil)
+	if len(tables) != 1 {
+		t.Fatalf("got %d tables, want 1", len(tables))
+	}
+	tbl := &tables[0]
+	if got := strings.Join(columnNames(tbl), "|"); got != "Date|Details|Debit|Credit" {
+		t.Errorf("columns = %s, want Date|Details|Debit|Credit", got)
+	}
+	if len(tbl.Rows) != 7 || tbl.CellText(4, 2) != "200.00" || tbl.CellText(6, 3) != "45.00" {
+		t.Errorf("got %d rows; want 7 with 200.00 as a debit and 45.00 as the last credit", len(tbl.Rows))
+	}
+}
+
 // =====================================================================
 // Approach 3: Anchor-based auto-detection
 // =====================================================================

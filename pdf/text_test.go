@@ -323,6 +323,38 @@ func TestLineYIsItsTextsBaseline(t *testing.T) {
 	}
 }
 
+func TestFontWidths_Type3WidthsAreInGlyphSpace(t *testing.T) {
+	cases := map[string]struct {
+		matrix float64
+		width  float64
+	}{
+		"identity matrix":    {1, 0.5},
+		"hundredths matrix":  {0.01, 50},
+		"thousandths matrix": {0.001, 500},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			font := Dict{
+				"Type": Name("Font"), "Subtype": Name("Type3"),
+				"FontMatrix": Array{c.matrix, 0, 0, c.matrix, 0, 0},
+				"FontBBox":   Array{0, 0, 1 / c.matrix, 1 / c.matrix},
+				"FirstChar":  65, "LastChar": 66,
+				"Widths":    Array{c.width, c.width},
+				"Encoding":  Dict{"Type": Name("Encoding"), "Differences": Array{65, Name("A"), Name("B")}},
+				"CharProcs": Dict{},
+				"Resources": Dict{},
+			}
+			span := soleSpan(t, fontPDF(t, font, "BT /F1 10 Tf 72 700 Td (AB) Tj ET"))
+			if span.Text != "AB" {
+				t.Fatalf("text = %q, want AB", span.Text)
+			}
+			if got, want := span.EndX-span.X, 10.0; math.Abs(got-want) > 0.01 {
+				t.Errorf("advance = %v, want %v (two glyphs of half an em at 10pt)", got, want)
+			}
+		})
+	}
+}
+
 func TestFontSizeIsAHeightWhenTfIsNegative(t *testing.T) {
 	cases := map[string]string{
 		"flipped page and Tz": "1 0 0 -1 0 792 cm BT /F1 -10 Tf -100 Tz 1 0 0 1 72 92 Tm (Hello) Tj ET",

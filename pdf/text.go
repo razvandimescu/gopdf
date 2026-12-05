@@ -201,24 +201,29 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			continue
 		}
 
+		scale := 1.0
+		if subtype == "Type3" {
+			scale = glyphSpaceScale(reader, fd)
+		}
+
 		// Simple font — extract widths from Widths array.
 		if widths, ok := reader.ResolveArray(fd["Widths"]); ok {
 			wm := make(map[int]float64)
 			fc := asInt(reader.Resolve(fd["FirstChar"]))
 			fontFirstChars[sname] = fc
 			for i, w := range widths {
-				wm[fc+i] = asFloat(reader.Resolve(w))
+				wm[fc+i] = asFloat(reader.Resolve(w)) * scale
 			}
 			fontWidths[sname] = wm
 		}
 		if mw, ok := toFloat(reader.Resolve(fd["MissingWidth"])); ok {
-			fontMissingWidths[sname] = mw
+			fontMissingWidths[sname] = mw * scale
 		}
 		// Check font descriptor for MissingWidth.
 		if descRef, ok := fd["FontDescriptor"]; ok {
 			if desc, ok := reader.ResolveDict(descRef); ok {
 				if mw, ok := toFloat(reader.Resolve(desc["MissingWidth"])); ok {
-					fontMissingWidths[sname] = mw
+					fontMissingWidths[sname] = mw * scale
 				}
 			}
 		}
@@ -1212,4 +1217,14 @@ func parseCIDWidths(wArr Array) map[int]float64 {
 		}
 	}
 	return wm
+}
+
+func glyphSpaceScale(reader *Reader, fd Dict) float64 {
+	fm, _ := reader.ResolveArray(fd["FontMatrix"])
+	if len(fm) == 6 {
+		if a, ok := toFloat(reader.Resolve(fm[0])); ok && a > 0 {
+			return a * 1000
+		}
+	}
+	return 1
 }

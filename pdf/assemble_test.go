@@ -237,6 +237,41 @@ func TestSpacingUsesOneSidedEvidence(t *testing.T) {
 	}
 }
 
+func TestSpacingLearnsWideLetterSpacesFromPairsOneSpaceApart(t *testing.T) {
+	var gaps []wordGap
+	for a := range 5 {
+		for b := range 5 {
+			for k := range 3 {
+				gaps = append(gaps, wordGap{a, b, 0.08 + 0.01*float64((a+b+k)%5)})
+			}
+			gaps = append(gaps, wordGap{a, b, 0.36 + 0.02*float64((a+b)%5)}, wordGap{a, b, 0.4})
+		}
+	}
+	const wide, wordInitial, wordFinal = 10, 11, 12
+	gaps = append(gaps,
+		wordGap{wide, 1, 0.38}, wordGap{wide, 1, 0.38}, wordGap{wide, 2, 0.38}, wordGap{wide, 1, 0.38}, wordGap{wide, 1, 0.65},
+		wordGap{1, wordInitial, 0.4}, wordGap{1, wordInitial, 0.4}, wordGap{2, wordInitial, 0.4}, wordGap{5, wordInitial, 0.67},
+		wordGap{wordFinal, 1, 0.36}, wordGap{wordFinal, 1, 0.37}, wordGap{wordFinal, 1, 0.38},
+		wordGap{wordFinal, 1, 0.44}, wordGap{wordFinal, 1, 0.45}, wordGap{wordFinal, 1, 0.46})
+	sp := fitSpacing(gaps)
+	if !sp.clear {
+		t.Fatal("no clear valley")
+	}
+	for _, c := range []struct {
+		g         wordGap
+		wantBreak bool
+	}{
+		{wordGap{wide, 1, 0.38}, false},
+		{wordGap{wide, 1, 0.65}, true},
+		{wordGap{1, wordInitial, 0.4}, true},
+		{wordGap{wordFinal, 1, 0.37}, true},
+	} {
+		if got := sp.isBreak(c.g); got != c.wantBreak {
+			t.Errorf("%+v: break %v, want %v", c.g, got, c.wantBreak)
+		}
+	}
+}
+
 // One rectangle stands for l and I; the letters around it decide, or its
 // neighbours guess. The second list is the gate: words whose case must not
 // decide, whatever the guess makes of them.

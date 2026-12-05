@@ -2044,6 +2044,23 @@ func TestFindTableAcrossPages_GroupLabelUnderTheHeader(t *testing.T) {
 	assertColumns(t, autoTable(page), "Region", "Sales", "Cost")
 }
 
+func TestFindTableAcrossPages_RowLabelsGetTheirOwnColumn(t *testing.T) {
+	page := slices.Concat(
+		spansAt(700, at{200, "Male"}, at{280, "Female"}, at{360, "Total"}),
+		rowsAt(680, 20, []float64{50, 200, 280, 360},
+			[]string{"Allergy", "25", "68", "93"},
+			[]string{"Asthma", "6", "25", "31"},
+			[]string{"Diabetes", "1", "0", "1"},
+			[]string{"Migraine", "30", "41", "71"}),
+	)
+	tbl := autoTable(page)
+	assertColumns(t, tbl, "", "Male", "Female", "Total")
+	if got := tbl.Rows[0].Cells[0].Text; got != "Allergy" {
+		t.Errorf("row label of row 0 = %q, want %q", got, "Allergy")
+	}
+	assertCells(t, tbl, []map[string]string{{"Male": "25", "Total": "93"}})
+}
+
 func TestFindTableAcrossPages_SummaryAboveTheTransactions(t *testing.T) {
 	xs := []float64{50, 150, 250, 350}
 	page := slices.Concat(

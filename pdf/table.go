@@ -853,6 +853,9 @@ func discoverAnchorsAcrossPages(pages [][]TextSpan, opts *TableOpts) []Column {
 	if len(cols) < minCols || mostlyFragments(cols) && !full {
 		return nil
 	}
+	if s := best.fill; s.stubRows > 0 && 2*s.stubRows >= s.rows && s.stub.end <= cols[0].X {
+		cols = append([]Column{s.stub}, cols...)
+	}
 	return cols
 }
 
@@ -998,10 +1001,12 @@ func rowsBreak(lines [][]TextSpan, x, lo, hi float64) bool {
 }
 
 type columnFill struct {
-	rows    int
-	cells   int
-	values  int
-	columns int
+	rows     int
+	cells    int
+	values   int
+	columns  int
+	stubRows int
+	stub     Column
 }
 
 func (f columnFill) severalRows() bool {
@@ -1036,6 +1041,14 @@ func fillUnder(lines [][]TextSpan, cols []Column, minCols int) columnFill {
 		f.values += len(value)
 		for i := range hit {
 			filled[i] = true
+		}
+		if p := line[0]; p.end() <= cols[0].X {
+			if f.stubRows == 0 {
+				f.stub = Column{X: p.X, end: p.end()}
+			}
+			f.stub.X = min(f.stub.X, p.X)
+			f.stub.end = max(f.stub.end, p.end())
+			f.stubRows++
 		}
 	}
 	f.columns = len(filled)

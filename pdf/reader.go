@@ -402,20 +402,7 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 	}
 
 	filters := filterNames(d)
-
-	// Build matching DecodeParms chain.
-	var parmsList []Dict
-	if dp, ok := d.Dict("DecodeParms"); ok {
-		parmsList = []Dict{dp}
-	} else if dpa, ok := d.Array("DecodeParms"); ok {
-		for _, item := range dpa {
-			if dd, ok := item.(Dict); ok {
-				parmsList = append(parmsList, dd)
-			} else {
-				parmsList = append(parmsList, nil)
-			}
-		}
-	}
+	parmsList := decodeParmsList(d)
 
 	// Apply filters in order.
 	data := raw
@@ -431,6 +418,18 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 		}
 	}
 	return data, raw, nil
+}
+
+func decodeParmsList(d Dict) []Dict {
+	if dp, ok := d.Dict("DecodeParms"); ok {
+		return []Dict{dp}
+	}
+	dpa, _ := d.Array("DecodeParms")
+	parmsList := make([]Dict, len(dpa))
+	for i, item := range dpa {
+		parmsList[i], _ = item.(Dict)
+	}
+	return parmsList
 }
 
 func applyFilter(data []byte, filter Name, parms Dict) ([]byte, error) {

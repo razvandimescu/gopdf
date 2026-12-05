@@ -890,6 +890,80 @@ func TestTableStretches_StopAtRunningTextAbove(t *testing.T) {
 	}
 }
 
+func TestFindTables_ReadsLinesNoTableCovers(t *testing.T) {
+	var spans []TextSpan
+	for i, line := range [][]string{
+		{"Account:", "Sample Trading", "Reference:", "Q-2041"},
+		{"Contact name", "A. Person", "Delivery to", "Unit 7"},
+		{"Contact tel:", "", "Valid until", "30/06/2026"},
+		{"Order no:", "", "Sales rep", "B. Person"},
+	} {
+		for j, x := range []float64{32, 162, 296, 402} {
+			if line[j] != "" {
+				spans = append(spans, makeSpan(x, 560-float64(i)*17, line[j]))
+			}
+		}
+	}
+	for i, x := range []float64{34, 58, 88, 142, 300, 330, 360, 384} {
+		spans = append(spans, makeSpan(x, 466, []string{"Qty", "Code", "Supplier", "Description", "Unit", "Disc", "Net", "Total"}[i]))
+	}
+	spans = append(spans,
+		makeSpan(40, 450, "2"), makeSpan(58, 450, "DL40"), makeSpan(88, 450, "SUP7"), makeSpan(142, 450, "Desk lamp"),
+		makeSpan(142, 438, "brushed steel"),
+	)
+	tables := FindTables(spans, nil)
+	if len(tables) != 2 {
+		t.Fatalf("got %d tables, want the details and the items", len(tables))
+	}
+	assertOneTable(t, tables[1:], [][]string{
+		{"Qty", "Code", "Supplier", "Description", "Unit", "Disc", "Net", "Total"},
+		{"2", "DL40", "SUP7", "Desk lamp brushed steel", "", "", "", ""},
+	})
+}
+
+func textTable(names []string, rows ...[]string) *Table {
+	tbl := &Table{}
+	for i, name := range names {
+		tbl.Columns = append(tbl.Columns, Column{Name: name, X: float64(i) * 100})
+	}
+	for ri, texts := range rows {
+		var row Row
+		for ci, text := range texts {
+			cell := Cell{Column: ci, Text: text}
+			if text != "" {
+				cell.Spans = []TextSpan{makeSpan(float64(ci)*100, 700-float64(ri)*12, text)}
+			}
+			row.Cells = append(row.Cells, cell)
+		}
+		tbl.Rows = append(tbl.Rows, row)
+	}
+	return tbl
+}
+
+func TestHasTableShape(t *testing.T) {
+	names := []string{"Qty", "Code", "Description", "Total"}
+	twoFigures := textTable(names, []string{"2", "DL40", "Desk lamp", "9.00"})
+	twoFigures.Rows[0].Cells[3].Spans = append(twoFigures.Rows[0].Cells[3].Spans, makeSpan(340, 700, "4.50"))
+	sentence := "the rows below are running text"
+	for name, c := range map[string]struct {
+		table *Table
+		want  bool
+	}{
+		"an item table":                 {textTable(names, []string{"2", "DL40", "Desk lamp", ""}), true},
+		"too few named columns":         {textTable([]string{"Qty", "", "", "Total"}, []string{"2", "DL40", "Desk lamp", ""}), false},
+		"one name repeated":             {textTable([]string{"Size", "Size", "Size", "Size"}, []string{"2", "DL40", "Desk lamp", ""}), false},
+		"no row fills enough cells":     {textTable(names, []string{"2", "", "", ""}, []string{"", "DL40", "", ""}), false},
+		"a cell that holds two figures": {twoFigures, false},
+		"running text":                  {textTable(names, []string{sentence, sentence, sentence, sentence}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := hasTableShape(c.table, defaultMinColumns); got != c.want {
+				t.Errorf("hasTableShape = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // =====================================================================
 // MaxRowGap
 // =====================================================================

@@ -230,6 +230,11 @@ func FindTable(spans []TextSpan, opts *TableOpts) *Table {
 // holds only a label in the first column, as FindTableAcrossPages leaves out
 // section labels. The lines it reads above the table stop at a line of
 // running text, such as a caption.
+//
+// On a page with a table, the lines that no table covers are read the same
+// way. A table found there is kept only if at least MinColumns of its columns
+// have different names, one of its rows fills as many cells, no cell holds two
+// figures and it is not running text set in columns.
 func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 	if opts != nil && len(opts.Headers) > 0 {
 		t := findTableByHeaders(spans, opts)
@@ -246,7 +251,14 @@ func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 		}
 		tables = []Table{*t}
 	}
-	return rereadStretches(groupRows(spans, opts.yTol()), tables, opts)
+	rows := groupRows(spans, opts.yTol())
+	stretches, ok := tableStretches(rows, tables, opts.minGap())
+	if !ok {
+		return tables
+	}
+	reading := copyOpts(opts)
+	reading.AutoTune = true
+	return append(rereadStretches(rows, stretches, reading), readUncovered(rows, stretches, reading, opts.minCols())...)
 }
 
 type stretch struct {
@@ -254,26 +266,78 @@ type stretch struct {
 	tables      []Table
 }
 
-func rereadStretches(rows []tableRow, tables []Table, opts *TableOpts) []Table {
-	stretches, ok := tableStretches(rows, tables, opts.minGap())
-	if !ok {
-		return tables
-	}
-	reading := copyOpts(opts)
-	reading.AutoTune = true
+func rereadStretches(rows []tableRow, stretches []stretch, reading *TableOpts) []Table {
 	var out []Table
 	for _, s := range stretches {
-		var lines []TextSpan
-		for _, r := range rows[s.top : s.bottom+1] {
-			lines = append(lines, r.spans...)
-		}
-		if t := FindTableAcrossPages([][]TextSpan{lines}, reading); t != nil && improves(t, s.tables) {
+		if t := FindTableAcrossPages([][]TextSpan{lineSpans(rows[s.top : s.bottom+1])}, reading); t != nil && improves(t, s.tables) {
 			out = append(out, *t)
 		} else {
 			out = append(out, s.tables...)
 		}
 	}
 	return out
+}
+
+func readUncovered(rows []tableRow, stretches []stretch, reading *TableOpts, minCols int) []Table {
+	covered := make([]bool, len(rows))
+	for _, s := range stretches {
+		for i := s.top; i <= s.bottom; i++ {
+			covered[i] = true
+		}
+	}
+	var out []Table
+	for start := 0; start < len(rows); start++ {
+		if covered[start] {
+			continue
+		}
+		end := start
+		for end < len(rows) && !covered[end] {
+			end++
+		}
+		if t := FindTableAcrossPages([][]TextSpan{lineSpans(rows[start:end])}, reading); t != nil && hasTableShape(t, minCols) {
+			out = append(out, *t)
+		}
+		start = end
+	}
+	return out
+}
+
+func lineSpans(rows []tableRow) []TextSpan {
+	var spans []TextSpan
+	for _, r := range rows {
+		spans = append(spans, r.spans...)
+	}
+	return spans
+}
+
+func hasTableShape(t *Table, minCols int) bool {
+	names := map[string]bool{}
+	for _, c := range t.Columns {
+		if isHeaderText(c.Name) {
+			names[c.Name] = true
+		}
+	}
+	if len(names) < minCols || holdsTwoFigures(t.Rows) || runningText(t.Rows, len(t.Columns)) {
+		return false
+	}
+	return slices.ContainsFunc(t.Rows, func(r Row) bool { return len(filledTexts(r)) >= minCols })
+}
+
+func holdsTwoFigures(rows []Row) bool {
+	for _, r := range rows {
+		for _, c := range r.Cells {
+			figures := 0
+			for _, sp := range c.Spans {
+				if text := strings.TrimSpace(sp.Text); isAllNumeric(text) && strings.ContainsAny(text, "0123456789") {
+					figures++
+				}
+			}
+			if figures > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isLabel(r Row) bool {

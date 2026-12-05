@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -39,6 +40,7 @@ type Table struct {
 type Column struct {
 	Name string
 	X    float64
+	end  float64
 }
 
 // Row is a single data row within a detected table.
@@ -674,7 +676,7 @@ func scoreHeaderRow(row tableRow, minSpacing float64) []Column {
 		if len(cols) > 0 && sp.X-cols[len(cols)-1].X < minSpacing {
 			continue
 		}
-		cols = append(cols, Column{Name: text, X: sp.X})
+		cols = append(cols, Column{Name: text, X: sp.X, end: sp.end()})
 	}
 	return cols
 }
@@ -738,7 +740,7 @@ func findTableByHeaders(spans []TextSpan, opts *TableOpts) *Table {
 	} else {
 		columns = make([]Column, len(hSpans))
 		for i, h := range hSpans {
-			columns[i] = Column{Name: h.text, X: h.x}
+			columns[i] = Column{Name: h.text, X: h.x, end: h.end}
 		}
 		if dataStart < len(ph.rows) {
 			columns = remapColumnsToData(columns, ph.rows[dataStart:])
@@ -794,7 +796,7 @@ func collectMatchingHeaders(rows []tableRow, hi, hEnd int, names []string) []col
 			if !matched {
 				continue
 			}
-			result = appendColHeader(result, text, sp.X)
+			result = appendColHeader(result, text, sp)
 		}
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].x < result[j].x })
@@ -846,7 +848,7 @@ func discoverColumnsForHeaders(pages [][]TextSpan, opts *TableOpts) []Column {
 		if columns == nil {
 			columns = make([]Column, len(ph.hSpans))
 			for i, h := range ph.hSpans {
-				columns[i] = Column{Name: h.text, X: h.x}
+				columns[i] = Column{Name: h.text, X: h.x, end: h.end}
 			}
 		}
 		dataStart := ph.hEnd + 1
@@ -893,6 +895,7 @@ func matchAnchors(spans []TextSpan, anchors []string) bool {
 type colHeader struct {
 	text string
 	x    float64
+	end  float64
 }
 
 func collectHeaders(row tableRow) []colHeader {
@@ -900,7 +903,7 @@ func collectHeaders(row tableRow) []colHeader {
 	for _, sp := range row.spans {
 		text := strings.TrimSpace(sp.Text)
 		if text != "" {
-			hs = appendColHeader(hs, text, sp.X)
+			hs = appendColHeader(hs, text, sp)
 		}
 	}
 	return hs
@@ -908,13 +911,13 @@ func collectHeaders(row tableRow) []colHeader {
 
 // appendColHeader appends a colHeader, deduplicating spans at the same X with
 // the same text (some PDFs render headers twice).
-func appendColHeader(hs []colHeader, text string, x float64) []colHeader {
+func appendColHeader(hs []colHeader, text string, sp TextSpan) []colHeader {
 	for _, h := range hs {
-		if math.Abs(x-h.x) < headerDedupXTol && h.text == text {
+		if math.Abs(sp.X-h.x) < headerDedupXTol && h.text == text {
 			return hs
 		}
 	}
-	return append(hs, colHeader{text, x})
+	return append(hs, colHeader{text, sp.X, sp.end()})
 }
 
 // mergeWrapped merges single-word continuation spans from row(s)
@@ -943,8 +946,11 @@ func mergeWrapped(rows []tableRow, hi int, hSpans []colHeader, yTol, wrapTol flo
 		var contSpans []colHeader
 		for _, sp := range rows[ri].spans {
 			text := strings.TrimSpace(sp.Text)
-			if text != "" && !strings.Contains(text, " ") {
-				contSpans = append(contSpans, colHeader{text, sp.X})
+			if !isHeaderText(text) {
+				return lowestY
+			}
+			if !strings.Contains(text, " ") {
+				contSpans = append(contSpans, colHeader{text: text, x: sp.X})
 			}
 		}
 		if len(contSpans) == 0 || len(contSpans) > nIncomplete {
@@ -1308,9 +1314,6 @@ func sortSpansByX(spans []TextSpan) {
 func groupRows(spans []TextSpan, yTol float64) []tableRow {
 	var rows []tableRow
 	for _, sp := range spans {
-		if strings.TrimSpace(sp.Text) == "" {
-			continue
-		}
 		found := false
 		for i := range rows {
 			if math.Abs(sp.Y-rows[i].y) < yTol {
@@ -1324,17 +1327,44 @@ func groupRows(spans []TextSpan, yTol float64) []tableRow {
 		}
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].y > rows[j].y })
-	for i := range rows {
-		sortSpansByX(rows[i].spans)
+	kept := rows[:0]
+	for _, row := range rows {
+		sortSpansByX(row.spans)
+		if row.spans = joinTouching(row.spans); len(row.spans) > 0 {
+			kept = append(kept, row)
+		}
 	}
-	return rows
+	return kept
 }
 
-func classifySpan(x float64, columns []Column) int {
+func joinTouching(spans []TextSpan) []TextSpan {
+	var joined []TextSpan
+	for _, sp := range spans {
+		if n := len(joined) - 1; n >= 0 && touching(joined[n], sp) {
+			joined[n].Text += sp.Text
+			joined[n].EndX = sp.end()
+			continue
+		}
+		joined = append(joined, sp)
+	}
+	return slices.DeleteFunc(joined, func(sp TextSpan) bool { return strings.TrimSpace(sp.Text) == "" })
+}
+
+func touching(prev, cur TextSpan) bool {
+	return math.Abs(cur.Y-prev.Y) <= lineYTolerance &&
+		math.Abs(cur.X-prev.end()) <= letterGap(cur.em())
+}
+
+func classifySpan(sp TextSpan, columns []Column) int {
+	for i, col := range columns {
+		if col.end > col.X && sp.X > col.X-anchorClusterTol && sp.end() < col.end+anchorClusterTol {
+			return i
+		}
+	}
 	best := 0
 	bestDist := math.MaxFloat64
 	for i, col := range columns {
-		dist := math.Abs(x - col.X)
+		dist := math.Abs(sp.X - col.X)
 		if dist < bestDist {
 			bestDist = dist
 			best = i
@@ -1353,7 +1383,7 @@ func buildCells(spans []TextSpan, columns []Column) []Cell {
 		if text == "" {
 			continue
 		}
-		ci := classifySpan(sp.X, columns)
+		ci := classifySpan(sp, columns)
 		if cells[ci].Text != "" {
 			cells[ci].Text += " " + text
 		} else {

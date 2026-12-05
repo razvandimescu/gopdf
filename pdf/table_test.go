@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1271,7 +1272,7 @@ func TestFindTableAcrossPages_FooterDoesNotCollapseColumns(t *testing.T) {
 	// onto those zones would drop a column and file its values under its
 	// neighbour ("3.00 NC0255" in one cell).
 	headings := []string{"Quantity", "Product Code", "Suppliers Code", "Product Description"}
-	headX := []float64{40, 82, 169, 253}
+	headX := []float64{40, 82, 169, 260}
 
 	var spans []TextSpan
 	for i, h := range headings {
@@ -1558,5 +1559,143 @@ func TestDropTrailer_KeepsAListOverAPageBreak(t *testing.T) {
 	tbl.Rows = append(tbl.Rows, keyedList([]string{"Acme", "Globex", "Initech", "Umbrella"}, 12, -1).Rows...)
 	if got := dropTrailer(tbl, 0); len(got.Rows) != 6 {
 		t.Errorf("got %d rows, want all 6", len(got.Rows))
+	}
+}
+
+type shown struct {
+	size, x, y float64
+	tj         string
+}
+
+func pageSpans(t *testing.T, texts []shown) []TextSpan {
+	t.Helper()
+	var content strings.Builder
+	for _, s := range texts {
+		fmt.Fprintf(&content, "BT /F1 %g Tf %g %g Td [%s] TJ ET\n", s.size, s.x, s.y, s.tj)
+	}
+	doc, err := OpenBytes(contentPDF(t, content.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans, err := doc.Page(0).TextSpans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spans
+}
+
+func assertCells(t *testing.T, tbl *Table, want []map[string]string) {
+	t.Helper()
+	if tbl == nil {
+		t.Fatal("no table found")
+	}
+	if len(tbl.Rows) < len(want) {
+		t.Fatalf("got %d rows, want at least %d", len(tbl.Rows), len(want))
+	}
+	for row, cells := range want {
+		for col, text := range cells {
+			if got := tbl.CellByName(row, col); got != text {
+				t.Errorf("row %d %s = %q, want %q", row, col, got, text)
+			}
+		}
+	}
+}
+
+func kernedOrderPage(t *testing.T) []TextSpan {
+	page := []shown{
+		{8, 34, 740, "(Example Supplies Ltd)"}, {8, 34, 729, "(Unit 4 Sample Park)"},
+		{8, 34, 718, "(Testbury)"}, {8, 34, 707, "(Shire)"},
+		{8, 34, 696, "(AB1 2CD)"}, {8, 34, 685, "(0123 456789)"},
+		{11, 197, 735, "(Example Branch)"}, {11, 197, 720, "(Unit 9 Example Close)"},
+		{11, 197, 705, "(Example Estate)"}, {11, 197, 690, "(Exampleton)"},
+		{11, 197, 675, "(Shire)"}, {11, 197, 660, "(XY9 8ZZ)"},
+		{7, 405, 760, "(Our Ref)"}, {7, 405, 743, "(Date)"},
+		{7, 405, 726, "(Account)"}, {7, 405, 709, "(Required By)"},
+		{7, 405, 692, "(Buyer)"}, {7, 405, 675, "(Page)"},
+		{7, 405, 658, "(Carrier)"},
+
+		{8, 34.29, 524.64, "(Part No)"}, {8, 93.55, 524.64, "(Maker Code)"},
+		{8, 205.68, 524.64, "(Description)"}, {8, 310.96, 524.64, "(Quantity)"},
+		{8, 352.09, 524.64, "(R) 25 (eturn) 10 (ed)"}, {8, 391.26, 524.64, "(Pack)"},
+		{8, 424.23, 524.64, "(Unit)"}, {8, 455.48, 524.64, "(Rate %)"},
+		{8, 488.84, 524.64, "(Net Value)"}, {8, 544.52, 524.64, "(Shelf)"},
+		{8, 320.24, 514, "(O) 20 (rd)"}, {8, 362.01, 514, "(Qty)"},
+		{8, 422.95, 514, "(Pr) 5 (ice)"}, {8, 455.65, 514, "(Off)"},
+		{8, 534.52, 514, "(Ref)"},
+
+		{7, 321.34, 495.89, "(2.00)"}, {7, 362.71, 495.89, "(0.00)"},
+		{7, 397.76, 495.89, "(EA)"}, {7, 422.82, 495.89, "(31.10)"},
+		{7, 457.03, 495.89, "(35.00%)"}, {7, 497.53, 495.89, "(20.22)"},
+		{7, 545.48, 495.89, "(S04)"},
+		{8, 17.28, 494.81, "(AB34.5678)"}, {8, 92.86, 494.81, "(K246802)"},
+		{8, 150.55, 494.81, "(ACME CL) 40 (ASSIC B) 30 (ASIN 24)"},
+		{8, 150.55, 484.17, "(W) 60 (ALL HUNG - SHOR) 20 (T PROJECTION)"},
+		{8, 150.55, 473.53, "(\\(NEW ST) 10 (YLE W100\\) K246802)"},
+
+		{7, 321.34, 459.59, "(1.00)"}, {7, 362.71, 459.59, "(0.00)"},
+		{7, 397.76, 459.59, "(EA)"}, {7, 420.93, 459.59, "(150.40)"},
+		{7, 457.03, 459.59, "(35.00%)"}, {7, 495.64, 459.59, "(197.75)"},
+		{7, 544.79, 459.59, "(S11)"},
+		{8, 17.28, 458.51, "(AB34.5679)"}, {8, 92.86, 458.51, "(K135791)"},
+		{8, 150.55, 458.51, "(ACME CL) 40 (ASSIC TR) 30 (A) 50 (Y 21)"},
+		{8, 150.55, 447.87, "(C) 30 (ORNER FI) 40 (T GREY K135791)"},
+	}
+	return pageSpans(t, page)
+}
+
+func TestFindTableAcrossPages_HeadingsDrawnInKernedPieces(t *testing.T) {
+	tbl := FindTableAcrossPages([][]TextSpan{kernedOrderPage(t)}, &TableOpts{AutoTune: true})
+	assertCells(t, tbl, []map[string]string{
+		{
+			"Part No": "AB34.5678", "Maker Code": "K246802",
+			"Description": "ACME CLASSIC BASIN 24 WALL HUNG - SHORT PROJECTION (NEW STYLE W100) K246802",
+			"Quantity":    "2.00", "Returned": "0.00", "Pack": "EA", "Net Value": "20.22",
+		},
+		{
+			"Part No": "AB34.5679", "Maker Code": "K135791",
+			"Description": "ACME CLASSIC TRAY 21 CORNER FIT GREY K135791",
+			"Quantity":    "1.00", "Returned": "0.00", "Pack": "EA", "Net Value": "197.75",
+		},
+	})
+}
+
+func rightAlignedOrderPage(t *testing.T) []TextSpan {
+	page := []shown{
+		{9.4, 20.19, 512.12, "(Product)"}, {9.4, 113.76, 512.12, "(Description)"},
+		{9.4, 322.42, 512.12, "(Quantity)"}, {9.4, 384.6, 512.12, "(Unit)"},
+		{9.4, 409.48, 512.12, "(Unit Price)"}, {9.4, 479.28, 512.12, "(Per)"},
+		{9.4, 537.1, 512.12, "(Amount)"},
+		{8, 20.16, 497.57, "(AB1234CDE)"},
+		{8, 114.48, 497.57, "(ACME St) 20 (one R) 10 (ange 450 Sink 2)"},
+		{8, 353.66, 497.57, "(2)"}, {8, 368.53, 497.57, "(pk \\(Pack\\))"},
+		{8, 429.56, 497.57, "(44.20)"}, {8, 489.14, 497.57, "(1)"},
+		{8, 551, 497.57, "(88.40)"},
+		{8, 114.48, 487.92, "(T) 110 (wo Bowls)"},
+	}
+	return pageSpans(t, page)
+}
+
+func TestFindTableAcrossPages_FirstRowCloseUnderTheHeader(t *testing.T) {
+	tbl := FindTableAcrossPages([][]TextSpan{rightAlignedOrderPage(t)}, &TableOpts{AutoTune: true})
+	assertCells(t, tbl, []map[string]string{{
+		"Product":     "AB1234CDE",
+		"Description": "ACME Stone Range 450 Sink 2 Two Bowls",
+		"Amount":      "88.40",
+	}})
+}
+
+func TestFindTableAcrossPages_FigureUnderARightAlignedHeading(t *testing.T) {
+	tbl := FindTableAcrossPages([][]TextSpan{rightAlignedOrderPage(t)}, &TableOpts{AutoTune: true})
+	assertCells(t, tbl, []map[string]string{{"Quantity": "2", "Unit": "pk (Pack)"}})
+}
+
+func TestFindTableAcrossPages_GlyphByGlyphLineIsNotAHeader(t *testing.T) {
+	var glyphs []string
+	for _, r := range "ALPHA BRAVO CHARLIE DELTA ECHO" {
+		glyphs = append(glyphs, "("+string(r)+")")
+	}
+	page := []shown{{12, 72, 700, strings.Join(glyphs, " 0 ")}}
+	if tbl := FindTableAcrossPages([][]TextSpan{pageSpans(t, page)}, &TableOpts{AutoTune: true}); tbl != nil {
+		t.Errorf("found a table in one line of text, columns %v", tbl.Columns)
 	}
 }

@@ -891,10 +891,14 @@ func spanGap(prev, cur TextSpan) string {
 	}
 	// Relative to the size, so letter-spacing is not taken for word breaks:
 	// tracking of 0.7pt on an 8pt em is still one word.
-	if gap > math.Max(em*0.15, 0.5) {
+	if gap > letterGap(em) {
 		return " "
 	}
 	return ""
+}
+
+func letterGap(em float64) float64 {
+	return math.Max(em*0.15, 0.5)
 }
 
 // end is where the span leaves the pen, estimated from its width when it did

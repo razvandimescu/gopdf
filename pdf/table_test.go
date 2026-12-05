@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -362,6 +363,22 @@ func TestFindTables_EmptyStubHeadingKeepsItsColumn(t *testing.T) {
 	}
 	if tbl.CellText(0, 0) != "Revenue" || tbl.CellText(0, 1) != "100" {
 		t.Errorf("first row = %q, %q; want Revenue, 100", tbl.CellText(0, 0), tbl.CellText(0, 1))
+	}
+}
+
+func TestFindTables_RotatedTextIsNotATable(t *testing.T) {
+	spans := gridRows(700, 20, []float64{50, 200, 350},
+		[]string{"Jan", "Feb", "Mar"},
+		[]string{"Apr", "May", "Jun"},
+		[]string{"Jul", "Aug", "Sep"},
+		[]string{"Oct", "Nov", "Dec"},
+	)
+	for i := range spans {
+		spans[i].angle = math.Pi / 2
+	}
+
+	if tables := findTablesByGaps(spans, nil); len(tables) != 0 {
+		t.Errorf("rotated labels gave %d tables, want 0", len(tables))
 	}
 }
 

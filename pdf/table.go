@@ -1462,7 +1462,8 @@ func mergeWrapped(rows []tableRow, hi int, hSpans []colHeader, yTol, wrapTol flo
 // =====================================================================
 
 func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
-	rows := groupRows(spans, opts.yTol())
+	upright := slices.DeleteFunc(slices.Clone(spans), func(s TextSpan) bool { return math.Abs(s.angle) > angleTolerance })
+	rows := groupRows(upright, opts.yTol())
 	if len(rows) < 2 {
 		return nil
 	}

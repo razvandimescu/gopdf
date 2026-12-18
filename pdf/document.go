@@ -141,13 +141,16 @@ func (p *Page) LayoutText() (string, error) {
 	return strings.Join(LayoutLines(spans), "\n"), nil
 }
 
-// Tables auto-detects all tables on this page.
+// Tables auto-detects all tables on this page, from top to bottom. Where the
+// page draws a grid of ruling lines, its cells are the table's. Tables outside
+// the grids are read as FindTables reads them.
 func (p *Page) Tables() ([]Table, error) {
-	spans, err := p.TextSpans()
+	paths := &pathCollector{}
+	spans, err := extractPage(p.dict, p.reader, paths)
 	if err != nil {
 		return nil, err
 	}
-	return FindTables(spans, nil), nil
+	return findPageTables(spans, paths), nil
 }
 
 // FindTable detects a table on this page using the given options.

@@ -249,6 +249,12 @@ func (r *Reader) readTraditionalXRef(lex *Lexer) error {
 		r.trailer = d
 	}
 
+	// A file that older readers can open too lists its packed objects apart. One
+	// that points to the wrong place still has the objects in this table.
+	if packed, ok := d.Int("XRefStm"); ok {
+		_ = r.readXRefAt(packed)
+	}
+
 	// Follow Prev link for incremental updates.
 	if prev, ok := d.Int("Prev"); ok {
 		return r.readXRefAt(prev)

@@ -53,9 +53,22 @@ Getting structured rows and columns out of an invoice, bank statement, or report
 
 ## Table extraction
 
-`Page.Tables` returns the tables it finds on one page. When the page draws lines in both directions, the cells they make become the table's cells. Other tables are found from the gaps in the text. Start with this method.
+`Page.Tables` returns the tables it finds on one page. When the page draws lines in both directions, the cells they make become the table's cells. Other tables are found from the gaps in the text.
 
-`FindTableAcrossPages` returns one table that continues over several pages. It finds the header row and reads the text alone, not the drawn lines. `AutoTune` tries several `MergeGap` and `MaxRowGap` values and keeps the result with the most rows and the best fill rate.
+`Document.Tables` returns the tables of all pages. A table that continues on the next page is returned as one table. The second part must have its columns in the same places and no new text above it. It repeats the headings, or it starts with a row that holds a figure. A line that continues a record joins that record when the first cell of the record starts with a digit, such as a date. Start with this method.
+
+```go
+tables, err := doc.Tables()
+```
+
+The command line prints every table, with a blank line between two tables:
+
+```bash
+go install github.com/razvandimescu/gopdf/cmd/gopdf@latest
+gopdf tables sample-statement.pdf -format csv
+```
+
+`FindTableAcrossPages` returns one table and takes options. It finds the header row and reads the text alone, not the drawn lines. `AutoTune` tries several `MergeGap` and `MaxRowGap` values and keeps the result with the most rows and the best fill rate.
 
 ```go
 doc, err := pdf.OpenFile("sample-statement.pdf")
@@ -69,13 +82,6 @@ for i := 0; i < doc.NumPages(); i++ {
 }
 table := pdf.FindTableAcrossPages(pages, &pdf.TableOpts{AutoTune: true})
 fmt.Println(table.CellByName(2, "Description")) // "Transfer from savings Ref: April rent"
-```
-
-The command line uses this method:
-
-```bash
-go install github.com/razvandimescu/gopdf/cmd/gopdf@latest
-gopdf tables sample-statement.pdf -format csv
 ```
 
 With header anchors, when the column names are known. `AnchorColumn` starts a row only where that column has text, so a line without a date joins the row above it:
@@ -123,7 +129,7 @@ All five extract tables. The dependencies are the direct `require` lines of each
 
 ### When to use something else
 
-- **[pdfgrab](https://github.com/hallelx2/pdfgrab)** or **[gxpdf](https://github.com/coregx/gxpdf)** — for tables drawn with ruling lines on the command line, or for cells that span rows or columns, which gxpdf reports. gopdf reads ruling lines in `Page.Tables()` only.
+- **[pdfgrab](https://github.com/hallelx2/pdfgrab)** or **[gxpdf](https://github.com/coregx/gxpdf)** — for cells that span rows or columns, which gxpdf reports.
 - **[pdfcpu](https://github.com/pdfcpu/pdfcpu)** — for document operations as your primary need: encryption, form filling, optimization, page manipulation, or a batch CLI. It is more mature and more broadly tested than gopdf on all of them.
 - **[unipdf](https://github.com/unidoc/unipdf)** — for breadth and commercial support, if its licence terms work for you.
 - **[go-pdf/fpdf](https://github.com/go-pdf/fpdf)** — for generating documents with embedded fonts and rich layout. gopdf's creator covers the standard 14 fonts only.
@@ -188,12 +194,13 @@ import "github.com/razvandimescu/gopdf/pdf"
 
 - **Redaction covers two operations with different guarantees.** `RemoveText` / `RemoveRegion` delete the glyphs from the page content streams and the Form XObjects those pages draw — and nothing else in the file (see [the table in Redaction](pdf/README.md#redaction)). `RedactText` / `Redact` only draw a rectangle: the text stays in the content stream and remains recoverable by copy/paste or any PDF parser.
 - **Reading encrypted PDFs is supported; writing them is not.** Output from merge, rewrite and creation is always unencrypted, so an encrypted input is effectively decrypted by any operation that writes it back out. Public-key (certificate) security handlers are not supported.
-- **Only `Page.Tables()` reads ruling lines.** `FindTable`, `FindTables`, `FindTableAcrossPages` and `gopdf tables` find tables from the text alone. `Page.Tables()` needs rules in both directions. A column with figures outside the drawn grid can be left out. A cell that spans rows or columns gives its text to its first position and is not reported as one. Chart labels next to text can come out as a small table.
-- **`gopdf tables` takes the header row that the rows below it fill.** Running
+- **Only `Page.Tables()` and `Document.Tables()` read ruling lines.** `FindTable`, `FindTables` and `FindTableAcrossPages` find tables from the text alone, and so does `gopdf tables` with an option that shapes the table, such as `-headers`. The ruling lines must run in both directions. A column with figures outside the drawn grid can be left out. A cell that spans rows or columns gives its text to its first position and is not reported as one. Chart labels next to text can come out as a small table.
+- **A table can stay in parts.** `Document.Tables()` does not join two parts when one page shows a column that the part before it does not have, or when a line of the last record stands alone at the top of the next page. It can also join too much: numbers do not count as new text, so two invoices on consecutive pages that differ only in their numbers above the table become one table.
+- **`FindTableAcrossPages` takes the header row that the rows below it fill.** Running
   text can line up in columns by chance. For this reason, headings that read as
   fragments count only when figures fill at least half of the cells below them.
   A real table whose columns are named in one or two characters and hold text
-  therefore needs `-headers` (or `TableOpts.Headers`) to be found.
+  therefore needs `TableOpts.Headers` (`-headers` on the command line) to be found.
 - **Text drawn as filled outlines is read only with help.** Some producers (virtual printers re-printing a PDF, "convert text to outlines") draw every glyph as a path and such a page extracts as empty. `Page.OutlineHint` reports when a page's fills repeat like glyphs, so an empty result can be told apart from an empty page and `Document.Outlines` reads it once the caller has named its shapes. The hint can be wrong: repeated icons can trigger it too (see [Text drawn as outlines](pdf/README.md#text-drawn-as-outlines)).
 - **No OCR.** Text inside an image, such as a scanned page, is not read.
 - No image extraction

@@ -253,7 +253,7 @@ func (g *grid) table(spans []TextSpan) *Table {
 				r.Cells[len(t.Columns)] = r.Cells[c]
 				r.Cells[len(t.Columns)].Column = len(t.Columns)
 			}
-			t.Columns = append(t.Columns, Column{Name: read[0].Cells[c].Text, X: g.xs[c], end: g.xs[c+1]})
+			t.Columns = append(t.Columns, Column{Name: read[0].Cells[c].Text, X: g.xs[c], end: g.xs[c+1], spans: read[0].Cells[c].Spans})
 		}
 	}
 	for i := range t.Rows {

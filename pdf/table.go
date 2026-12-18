@@ -41,9 +41,10 @@ type Table struct {
 
 // Column is a named table column with its detected X position on the page.
 type Column struct {
-	Name string
-	X    float64
-	end  float64
+	Name  string
+	X     float64
+	end   float64
+	spans []TextSpan
 }
 
 // Row is a single data row within a detected table.
@@ -1016,7 +1017,7 @@ func mapHeadersToAnchors(headers []Column, anchors []xCluster) []Column {
 					// column and file its values under its neighbour.
 					return nil
 				}
-				cols[i].Name = h.Name
+				cols[i].Name, cols[i].spans = h.Name, h.spans
 				break
 			}
 		}
@@ -1047,7 +1048,7 @@ func scoreHeaderRow(row tableRow, below [][]TextSpan, minSpacing float64) []Colu
 			if len(cols) > 0 && sp.X-cols[len(cols)-1].X < minSpacing {
 				continue
 			}
-			cols = append(cols, Column{Name: text, X: sp.X, end: sp.end()})
+			cols = append(cols, Column{Name: text, X: sp.X, end: sp.end(), spans: part})
 		}
 	}
 	return cols
@@ -1756,6 +1757,7 @@ func buildTableFromRegion(rows []tableRow, cuts []float64, opts *TableOpts) *Tab
 			used[k] = true
 			if ri == 0 {
 				segments[k].Name = strings.TrimSpace(segments[k].Name + " " + text)
+				segments[k].spans = append(segments[k].spans, sp)
 			}
 		}
 	}

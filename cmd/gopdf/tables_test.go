@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -93,6 +95,56 @@ func TestWriteCSV(t *testing.T) {
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("CSV lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestTablesCommand(t *testing.T) {
+	c := pdf.NewCreator()
+	for _, lines := range [][][]string{
+		{{"Account", "Branch", "Currency"}, {"4471", "Leeds", "GBP"}, {"9032", "York", "EUR"}},
+		{{"Date", "Details", "Amount"}, {"01.03.2026", "Corner shop", "12.40"}, {"02.03.2026", "Water supply", "36.85"}},
+		{{"Date", "Details", "Amount"}, {"03.03.2026", "Book shop", "18.99"}, {"04.03.2026", "Bakery", "3.20"}},
+	} {
+		page := c.NewPage(612, 792)
+		page.SetFont("Helvetica", 10)
+		for i, line := range lines {
+			for j, cell := range line {
+				page.DrawText(50+150*float64(j), 700-15*float64(i), cell)
+			}
+		}
+	}
+	data, err := c.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in.pdf"), filepath.Join(dir, "out.csv")
+	if err := os.WriteFile(in, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statement := "Date,Details,Amount\n01.03.2026,Corner shop,12.40\n02.03.2026,Water supply,36.85\n" +
+		"03.03.2026,Book shop,18.99\n04.03.2026,Bakery,3.20\n"
+	run := func(flags ...string) string {
+		t.Helper()
+		if err := runTables(append(flags, "-format", "csv", "-o", out, in)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+	if got, want := run(), "Account,Branch,Currency\n4471,Leeds,GBP\n9032,York,EUR\n\n"+statement; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := run("-headers", "Date,Details,Amount"); got != statement {
+		t.Errorf("with -headers: got %q, want %q", got, statement)
+	}
+	for _, flag := range [][]string{{"-anchor", "Date"}, {"-filter", "Leeds"}, {"-require", "Date"}, {"-merge-gap", "1"}, {"-max-row-gap", "50"}} {
+		if got := run(flag...); strings.Contains(got, "\n\n") {
+			t.Errorf("with %v: got several tables: %q", flag, got)
 		}
 	}
 }

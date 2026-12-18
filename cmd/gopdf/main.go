@@ -23,7 +23,7 @@ var commands = []command{
 	{"merge", "combine PDFs and images (PNG/JPEG/GIF) into one PDF", runMerge},
 	{"outlines", "read text a PDF draws as outlines", runOutlines},
 	{"pages", "keep only some pages of a PDF", runPages},
-	{"tables", "extract a table from a PDF as text or CSV", runTables},
+	{"tables", "extract the tables of a PDF as text or CSV", runTables},
 	{"watermark", "stamp an image across every page of a PDF", runWatermark},
 }
 

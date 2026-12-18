@@ -345,6 +345,7 @@ pdf/
   layout.go     Layout text: rows within half an em, runs placed at their columns
   table.go      Table detection: header anchors, gap-based auto-detect, multi-page
   ruled.go      Tables read from the grid of ruling lines a page draws
+  join.go       Tables that continue over a page break, joined into one
   writer.go     PDF object serializer, xref generation, FlateDecode compression
   merge.go      PDF merge: size constraints (fail/truncate/shrink), stream dedup, JPEG recompression
   rewrite.go    Replaces stream objects in a single document in place

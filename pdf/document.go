@@ -145,12 +145,17 @@ func (p *Page) LayoutText() (string, error) {
 // page draws a grid of ruling lines, its cells are the table's. Tables outside
 // the grids are read as FindTables reads them.
 func (p *Page) Tables() ([]Table, error) {
+	tables, _, err := p.tablesAndSpans()
+	return tables, err
+}
+
+func (p *Page) tablesAndSpans() ([]Table, []TextSpan, error) {
 	paths := &pathCollector{}
 	spans, err := extractPage(p.dict, p.reader, paths)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return findPageTables(spans, paths), nil
+	return findPageTables(spans, paths), spans, nil
 }
 
 // FindTable detects a table on this page using the given options.

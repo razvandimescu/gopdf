@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+    <title>gopdf: read the tables in a PDF</title>
+    <meta name="description" content="Drop a PDF and see the tables gopdf finds in it. It runs in your browser and the file is not uploaded." />
+    <meta name="theme-color" content="#e7eee0" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <span class="wordmark" translate="no">gopdf</span>
+      <nav>
+        <a href="https://github.com/razvandimescu/gopdf">GitHub</a>
+        <a href="https://pkg.go.dev/github.com/razvandimescu/gopdf/pdf">Go docs</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="intro">
+        <h1>Drop a PDF, get its tables.</h1>
+        <div>
+          <p>gopdf is a Go library with no dependencies, under the MIT licence. It finds the tables in a PDF and returns their rows and columns. This page runs it in your browser.</p>
+          <p>Your file is not uploaded. Turn off your network and it still works.</p>
+          <label class="choose">Choose a PDF<input id="file" type="file" accept="application/pdf,.pdf" /></label>
+        </div>
+      </section>
+
+      <p id="status" role="status">Loading gopdf…</p>
+
+      <section class="bench" id="bench" hidden>
+        <div class="seen">
+          <div class="heading">
+            <h2>What gopdf reads</h2>
+            <div class="pager" id="pager">
+              <button type="button" id="previous" aria-label="Previous page">←</button>
+              <span id="place"></span>
+              <button type="button" id="next" aria-label="Next page">→</button>
+            </div>
+          </div>
+          <div id="sheet"></div>
+        </div>
+        <div class="returned">
+          <div class="heading">
+            <h2>What it returns</h2>
+            <span class="hint" id="hint">Pick a cell to see where it came from.</span>
+          </div>
+          <p class="hint">Wrong or missing table? <a id="report" href="https://github.com/razvandimescu/gopdf/issues/new">Tell us</a></p>
+          <div id="tables"></div>
+        </div>
+      </section>
+
+      <section class="code">
+        <div>
+          <h2>The same in Go</h2>
+          <p>This page runs gopdf <span id="version" translate="no"></span>. It needs no CGo and nothing outside the standard library.</p>
+          <p>It reads text that is stored in the file. A scanned page has none, so it gives nothing.</p>
+        </div>
+        <pre translate="no"><code>go get github.com/razvandimescu/gopdf@latest
+
+import "github.com/razvandimescu/gopdf/pdf"
+
+doc, err := pdf.OpenFile("statement.pdf")
+if err != nil {
+    log.Fatal(err)
+}
+tables, err := doc.Page(0).Tables()
+if err != nil {
+    log.Fatal(err)
+}
+for _, table := range tables {
+    for _, row := range table.Rows {
+        for _, cell := range row.Cells {
+            fmt.Print(cell.Text, "\t")
+        }
+        fmt.Println()
+    }
+}</code></pre>
+      </section>
+    </main>
+  </body>
+</html>

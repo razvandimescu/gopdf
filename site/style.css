@@ -1,0 +1,369 @@
+@font-face {
+  font-family: Besley;
+  src: url(fonts/besley.woff2) format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Spline Sans Mono';
+  src: url(fonts/spline-sans-mono.woff2) format('woff2');
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+:root {
+  --ledger: #e7eee0;
+  --rule: #c3d3bb;
+  --ink: #16251b;
+  --faded: #4c6152;
+  --sheet: #fffdf6;
+  --pencil: #c4301a;
+  --cover: #17382a;
+  --margin: clamp(1.25rem, 7vw, 7rem);
+  --data: 'Spline Sans Mono', ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  padding: 0 clamp(1rem, 4vw, 4rem) 0 calc(var(--margin) + clamp(1rem, 2.5vw, 2.5rem));
+  color: var(--ink);
+  font: 400 1.0625rem/1.75rem Besley, Georgia, serif;
+  background: var(--ledger);
+  position: relative;
+}
+
+body::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--margin);
+  border-right: 5px double var(--pencil);
+  background: repeating-linear-gradient(transparent 0 calc(1.75rem - 1px), var(--rule) calc(1.75rem - 1px) 1.75rem);
+}
+
+body.dropping {
+  outline: 6px solid var(--pencil);
+  outline-offset: -6px;
+}
+
+a {
+  color: inherit;
+  text-decoration-color: var(--pencil);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  color: var(--pencil);
+}
+
+:focus-visible,
+.choose:has(:focus-visible) {
+  outline: 3px solid var(--pencil);
+  outline-offset: 3px;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-top: 1.75rem;
+}
+
+.wordmark {
+  font-weight: 900;
+  font-size: 1.375rem;
+}
+
+nav {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.intro {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 1.75rem clamp(1.5rem, 5vw, 5rem);
+  align-items: end;
+  padding: 3.5rem 0 1.75rem;
+}
+
+h1 {
+  margin: 0;
+  font-weight: 800;
+  font-size: clamp(2.5rem, 6vw, 5.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+
+h2 {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1.25rem;
+  line-height: 1.75rem;
+}
+
+.intro p,
+.code p {
+  margin: 0 0 1.75rem;
+  max-width: 46ch;
+}
+
+.choose {
+  display: inline-block;
+  position: relative;
+  padding: 0.875rem 1.5rem;
+  color: var(--sheet);
+  background: var(--cover);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.choose:hover {
+  background: var(--pencil);
+}
+
+.choose input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+#status {
+  margin: 0;
+  min-height: 3.5rem;
+  padding: 0.875rem 0;
+  font: 500 0.875rem/1.75rem var(--data);
+  overflow-wrap: anywhere;
+}
+
+#status.failed {
+  color: var(--pencil);
+}
+
+.bench {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 1.75rem clamp(1.5rem, 3vw, 3rem);
+  align-items: start;
+}
+
+.heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 1rem;
+  min-height: 2.625rem;
+}
+
+.hint,
+.pager,
+.tools {
+  font: 400 0.8125rem/1.75rem var(--data);
+  color: var(--faded);
+}
+
+p.hint {
+  margin: 0 0 0.5rem;
+}
+
+button {
+  padding: 0.125rem 0.625rem;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--ink);
+  font: 500 0.8125rem/1.5rem var(--data);
+  white-space: nowrap;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+button:hover:enabled {
+  color: var(--sheet);
+  background: var(--ink);
+}
+
+button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.seen {
+  position: sticky;
+  top: 1rem;
+}
+
+#sheet svg {
+  display: block;
+  width: min(100%, calc((100vh - 5rem) * var(--ratio)));
+  background: var(--sheet);
+  border: 1px solid var(--ink);
+}
+
+#sheet text {
+  fill: var(--ink);
+  font-family: Helvetica, Arial, sans-serif;
+  white-space: pre;
+}
+
+.mark {
+  fill: none;
+  stroke: var(--pencil);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 1;
+  animation: pencil 0.5s ease-out backwards;
+  pointer-events: none;
+}
+
+@keyframes pencil {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+.source {
+  fill: transparent;
+}
+
+.source.lit {
+  fill: var(--pencil);
+  fill-opacity: 0.28;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  color: var(--sheet);
+  background: var(--cover);
+}
+
+.tools span {
+  margin-right: auto;
+}
+
+article {
+  margin-bottom: 1.75rem;
+  border: 1px solid var(--ink);
+  background: var(--sheet);
+}
+
+.scroll {
+  overflow: auto;
+  max-height: calc(100vh - 8rem);
+  scroll-padding-top: 4rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 0.8125rem/1.25rem var(--data);
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  padding: 0.4375rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--rule);
+}
+
+th + th,
+td + td {
+  border-left: 1px solid var(--rule);
+}
+
+td {
+  min-width: 16ch;
+  overflow-wrap: anywhere;
+}
+
+td:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: -3px;
+}
+
+td.short {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--ledger);
+  font-weight: 700;
+}
+
+td.lit {
+  background: var(--pencil);
+  color: var(--sheet);
+}
+
+.none {
+  margin: 0;
+  padding: 1.75rem;
+  border: 1px dashed var(--ink);
+  background: var(--sheet);
+}
+
+.code {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 1.75rem clamp(1.5rem, 3vw, 3rem);
+  padding: 5.25rem 0;
+}
+
+.code h2 {
+  margin-bottom: 1.75rem;
+  font-size: 2rem;
+}
+
+pre {
+  margin: 0;
+  padding: 1.5rem;
+  overflow-x: auto;
+  color: var(--ledger);
+  background: var(--cover);
+  font: 400 0.875rem/1.5rem var(--data);
+}
+
+@media (max-width: 60rem) {
+  .intro,
+  .bench,
+  .code {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .seen {
+    top: 0;
+    z-index: 1;
+    background: var(--ledger);
+  }
+
+  #sheet svg {
+    width: min(100%, calc(40vh * var(--ratio)));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark {
+    animation: none;
+  }
+}

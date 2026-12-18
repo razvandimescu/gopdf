@@ -15,3 +15,8 @@ BUGS.md
 /quote
 /sample
 /watermark
+
+# Copied or built into the demo page by `make site`
+/site/gopdf.wasm
+/site/wasm_exec.js
+/site/sample-statement.pdf

@@ -62,8 +62,12 @@ a {
   text-underline-offset: 0.2em;
 }
 
+a:hover {
+  color: var(--pencil);
+}
+
 :focus-visible,
-.choose:focus-within {
+.choose:has(:focus-visible) {
   outline: 3px solid var(--pencil);
   outline-offset: 3px;
 }
@@ -179,6 +183,7 @@ button {
   border: 1px solid var(--ink);
   font: 500 0.8125rem/1.5rem var(--data);
   white-space: nowrap;
+  touch-action: manipulation;
   cursor: pointer;
 }
 
@@ -257,6 +262,7 @@ article {
 .scroll {
   overflow: auto;
   max-height: calc(100vh - 8rem);
+  scroll-padding-top: 4rem;
 }
 
 table {
@@ -281,6 +287,12 @@ td + td {
 
 td {
   min-width: 16ch;
+  overflow-wrap: anywhere;
+}
+
+td:focus-visible {
+  outline-color: var(--ink);
+  outline-offset: -3px;
 }
 
 td.short {

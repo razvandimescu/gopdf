@@ -6,6 +6,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <title>gopdf: read the tables in a PDF</title>
     <meta name="description" content="Drop a PDF and see the tables gopdf finds in it. It runs in your browser and the file is not uploaded." />
+    <meta name="theme-color" content="#e7eee0" />
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="preload" href="fonts/besley.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="style.css" />
@@ -13,7 +14,7 @@
   </head>
   <body>
     <header>
-      <span class="wordmark">gopdf</span>
+      <span class="wordmark" translate="no">gopdf</span>
       <nav>
         <a href="https://github.com/razvandimescu/gopdf">GitHub</a>
         <a href="https://pkg.go.dev/github.com/razvandimescu/gopdf/pdf">Go docs</a>
@@ -47,7 +48,7 @@
         <div class="returned">
           <div class="heading">
             <h2>What it returns</h2>
-            <span class="hint">Point at a cell to see where it came from.</span>
+            <span class="hint">Pick a cell to see where it came from.</span>
           </div>
           <div id="tables"></div>
         </div>
@@ -58,9 +59,9 @@
           <h2>The same in Go</h2>
           <p>No CGo and no dependencies outside the standard library.</p>
           <p>It reads text that is stored in the file. A scanned page has none, so it gives nothing.</p>
-          <p>Some tables come out wrong. If yours does, <a href="https://github.com/razvandimescu/gopdf/issues/new">open an issue</a> and describe the table. Don't attach a private file.</p>
+          <p>Some tables come out wrong. If yours does, <a href="https://github.com/razvandimescu/gopdf/issues/new">open an issue</a> and describe the table. Don’t attach a private file.</p>
         </div>
-        <pre><code>go get github.com/razvandimescu/gopdf
+        <pre translate="no"><code>go get github.com/razvandimescu/gopdf
 
 doc, err := pdf.OpenFile("statement.pdf")
 if err != nil {

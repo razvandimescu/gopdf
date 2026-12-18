@@ -118,7 +118,27 @@ const link = (...elements) => {
   elements.forEach((element) => {
     element.addEventListener('pointerenter', light(true));
     element.addEventListener('pointerleave', light(false));
+    element.addEventListener('focus', light(true));
+    element.addEventListener('blur', light(false));
   });
+};
+
+const STEPS = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
+
+const moveFocus = (event) => {
+  const step = STEPS[event.key];
+  if (!step || event.altKey || event.ctrlKey || event.metaKey) {
+    return;
+  }
+  event.preventDefault();
+  const cell = event.target;
+  const row = cell.parentElement;
+  const next = row.parentElement.rows[row.sectionRowIndex + step[0]]?.cells[cell.cellIndex + step[1]];
+  if (next) {
+    cell.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  }
 };
 
 const csvOf = ({ columns, rows }) =>
@@ -131,7 +151,7 @@ const jsonOf = ({ columns, rows }) =>
 
 const copyButton = (format, textOf) => {
   const label = `Copy ${format}`;
-  const button = make('button', { type: 'button', textContent: label });
+  const button = make('button', { type: 'button', textContent: label, ariaLive: 'polite' });
   button.addEventListener('click', async () => {
     button.textContent = await navigator.clipboard.writeText(textOf()).then(
       () => 'Copied',
@@ -145,13 +165,13 @@ const copyButton = (format, textOf) => {
 const showTable = (table, sheet) => {
   sheet.append(...markTable(table));
 
-  const body = table.rows.map((row) =>
+  const rows = table.rows.map((row, y) =>
     make(
       'tr',
       {},
-      ...row.map((cell) => {
+      ...row.map((cell, x) => {
         const text = cell?.text ?? '';
-        const element = make('td', { textContent: text, className: text.length < 16 ? 'short' : '' });
+        const element = make('td', { textContent: text, className: text.length < 16 ? 'short' : '', tabIndex: x + y ? -1 : 0 });
         const boxes = boxesOf([cell]).map(({ left, right, top, bottom }) =>
           draw('rect', { x: left - 2, y: top - 1, width: right - left + 4, height: bottom - top + 2, class: 'source' }),
         );
@@ -163,6 +183,8 @@ const showTable = (table, sheet) => {
       }),
     ),
   );
+  const body = make('tbody', {}, ...rows);
+  body.addEventListener('keydown', moveFocus);
   const head = make('tr', {}, ...table.columns.map((name) => make('th', { scope: 'col', textContent: name })));
 
   return make(
@@ -175,7 +197,7 @@ const showTable = (table, sheet) => {
       copyButton('CSV', () => csvOf(table)),
       copyButton('JSON', () => jsonOf(table)),
     ),
-    make('div', { className: 'scroll', tabIndex: 0 }, make('table', {}, make('thead', {}, head), make('tbody', {}, ...body))),
+    make('div', { className: 'scroll' }, make('table', {}, make('thead', {}, head), body)),
   );
 };
 
@@ -213,7 +235,7 @@ const show = (file) => {
   at('pager').hidden = pages === 1;
   at('previous').disabled = index === 0;
   at('next').disabled = index === pages - 1;
-  say(`${name}: ${countOf(page.tables.length, 'table')} on page ${index + 1}, read in ${ms < 1 ? 'under 1' : Math.round(ms)} ms.`);
+  say(`${name}: ${countOf(page.tables.length, 'table')} on page ${index + 1}, read in ${ms < 1 ? 'under 1' : Math.round(ms)}\u00a0ms.`);
 };
 
 const takeTurn = () => {
@@ -229,7 +251,7 @@ const attempt = async (name, work) => {
   } catch (error) {
     if (current()) {
       at('bench').hidden ||= openFile.name !== name;
-      say(`gopdf could not read ${name}: ${error.message}`, true);
+      say(`gopdf could not read ${name}: ${error.message}. Try another file.`, true);
     }
   }
 };

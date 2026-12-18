@@ -20,7 +20,6 @@ const (
 	minHeaderNameRunes   = 3    // a column name shorter than this is a word fragment
 	minMeanHeaderRunes   = 4    // mean column-name length below this reads as word fragments, not headings
 	anchorMinColSpacing  = 20.0 // min X-distance between anchor columns (filters char-level spans)
-	anchorMaxColumns     = 10   // reject anchor detection with more columns than this
 	headerDedupXTol      = 1.0  // X-distance for deduplicating header spans
 	maxStraddlingRows    = 3
 
@@ -215,7 +214,7 @@ func FindTable(spans []TextSpan, opts *TableOpts) *Table {
 	if len(tables) > 0 {
 		return &tables[0]
 	}
-	return findTableByAnchors(spans, opts)
+	return nil
 }
 
 // FindTables detects all tables in spans via gap-based auto-detection.
@@ -245,11 +244,7 @@ func FindTables(spans []TextSpan, opts *TableOpts) []Table {
 	}
 	tables := findTablesByGaps(spans, opts)
 	if len(tables) == 0 {
-		t := findTableByAnchors(spans, opts)
-		if t == nil {
-			return nil
-		}
-		tables = []Table{*t}
+		return nil
 	}
 	rows := groupRows(spans, opts.yTol())
 	stretches, ok := tableStretches(rows, tables, opts.minGap())
@@ -1814,76 +1809,6 @@ func runningText(rows []Row, ncols int) bool {
 	return true
 }
 
-// =====================================================================
-// Approach 3: Auto-detection via anchor X positions
-// =====================================================================
-
-func findTableByAnchors(spans []TextSpan, opts *TableOpts) *Table {
-	yTol := opts.yTol()
-	minCols := opts.minCols()
-	rows := groupRows(spans, yTol)
-	if len(rows) < 2 {
-		return nil
-	}
-
-	anchors := clusterXPositions(rows, anchorClusterTol)
-	threshold := max(3, int(float64(len(rows))*anchorMinRowFrac))
-
-	var sigAnchors []xCluster
-	for _, a := range anchors {
-		if len(a.rows) >= threshold {
-			// Skip anchors too close to the previous (character-level spans).
-			if len(sigAnchors) > 0 && a.x-sigAnchors[len(sigAnchors)-1].x < anchorMinColSpacing {
-				continue
-			}
-			sigAnchors = append(sigAnchors, a)
-		}
-	}
-	if len(sigAnchors) > anchorMaxColumns || len(sigAnchors) < minCols {
-		return nil
-	}
-
-	hi, ok := findAnchorHeaderRow(rows, sigAnchors, minCols)
-	if !ok {
-		return nil
-	}
-
-	// Build columns from the header row's spans aligned to anchors.
-	columns := buildAnchorColumns(rows[hi], sigAnchors)
-	if len(columns) < minCols {
-		return nil
-	}
-
-	// Handle wrapped headers.
-	hSpans := make([]colHeader, len(columns))
-	for i, c := range columns {
-		hSpans[i] = colHeader{text: c.Name, x: c.X}
-	}
-	lowestY := rows[hi].y
-	wt := opts.wrapTol()
-	if wt > 0 {
-		lowestY = mergeWrapped(rows, hi, hSpans, yTol, wt)
-		for i := range columns {
-			columns[i].Name = hSpans[i].text
-		}
-	}
-
-	if mostlyFragments(columns) {
-		return nil
-	}
-
-	dataStart := hi + 1
-	for dataStart < len(rows) && rows[dataStart].y >= lowestY-yTol {
-		dataStart++
-	}
-
-	dataRows := collectDataRows(rows[dataStart:], columns, opts)
-	if len(dataRows) == 0 {
-		return nil
-	}
-	return &Table{Columns: columns, Rows: dataRows}
-}
-
 type xCluster struct {
 	x    float64
 	rows map[int]bool
@@ -1911,56 +1836,6 @@ func clusterXPositions(rows []tableRow, tolerance float64) []xCluster {
 	}
 	sort.Slice(clusters, func(i, j int) bool { return clusters[i].x < clusters[j].x })
 	return clusters
-}
-
-func findAnchorHeaderRow(rows []tableRow, anchors []xCluster, minCols int) (int, bool) {
-	nAnchors := len(anchors)
-	// Require the header to match most anchor positions.
-	minScore := max(minCols, nAnchors*2/3)
-
-	bestIdx, bestScore := -1, 0
-	for ri, row := range rows {
-		score := 0
-		for _, a := range anchors {
-			for _, sp := range row.spans {
-				text := strings.TrimSpace(sp.Text)
-				if math.Abs(sp.X-a.x) < anchorClusterTol && isHeaderText(text) {
-					score++
-					break
-				}
-			}
-		}
-		if score > bestScore && score >= minScore {
-			bestScore = score
-			bestIdx = ri
-		}
-	}
-	if bestIdx < 0 {
-		return 0, false
-	}
-	return bestIdx, true
-}
-
-func buildAnchorColumns(row tableRow, anchors []xCluster) []Column {
-	var cols []Column
-	for _, a := range anchors {
-		var best *TextSpan
-		bestDist := math.MaxFloat64
-		for i := range row.spans {
-			d := math.Abs(row.spans[i].X - a.x)
-			if d < anchorClusterTol && d < bestDist {
-				bestDist = d
-				best = &row.spans[i]
-			}
-		}
-		if best != nil {
-			text := strings.TrimSpace(best.Text)
-			if text != "" {
-				cols = append(cols, Column{Name: text, X: a.x})
-			}
-		}
-	}
-	return cols
 }
 
 // hasFragment reports whether any column name is too short to be a word.

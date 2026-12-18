@@ -4,7 +4,7 @@ One binary, `gopdf`, with a subcommand per capability. Installed with
 `go install github.com/razvandimescu/gopdf/cmd/gopdf@latest`:
 
 ```bash
-gopdf tables invoice.pdf -format csv        # extract a table
+gopdf tables invoice.pdf -format csv        # extract the tables
 gopdf merge report.pdf scan.png -o out.pdf  # combine PDFs and images
 gopdf pages 1-2 report.pdf -o first-two.pdf # keep only some pages
 gopdf watermark -img logo.png in.pdf -o out.pdf
@@ -14,10 +14,14 @@ gopdf outlines text printed.pdf -names '{"0": "e", "1": "ll"}' # pages as JSON
 
 ## gopdf tables
 
-Detects a table and prints its rows as aligned text or CSV. Columns come from
-their headers when `-headers` is given, and from column geometry otherwise.
-When no table is found it says so on stderr and exits non-zero, rather than
-printing whatever the geometry happened to line up.
+Prints every table of the document as aligned text or CSV, with a blank line
+between two tables. A table that continues over a page break is printed as one.
+When no table is found it says so on stderr and exits non-zero.
+
+With `-headers`, `-anchor`, `-filter`, `-require`, `-merge-gap` or
+`-max-row-gap` it prints one table. That table is read from the text alone, not
+from the lines that the page draws. Its columns come from the headers when
+`-headers` is given, and from the positions of the text otherwise.
 
 ```bash
 gopdf tables statement.pdf -format csv -o rows.csv

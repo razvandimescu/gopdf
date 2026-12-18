@@ -28,8 +28,10 @@ func runTables(args []string) error {
 	password := fs.String("password", "", "password for an encrypted PDF")
 	fs.Usage = func() {
 		fmt.Fprint(os.Stderr, "Usage: gopdf tables [flags] input.pdf\n\n"+
-			"Detects a table and prints its rows. Columns are found from their headers\n"+
-			"when -headers is given, and by column geometry otherwise.\n\nFlags:\n")
+			"Prints every table, with a blank line between two. A table that continues\n"+
+			"over a page break is printed as one.\n\n"+
+			"With -headers, -anchor, -filter, -require, -merge-gap or -max-row-gap it\n"+
+			"prints one table, read from the text alone.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	paths, err := parseInterspersed(fs, args)
@@ -57,17 +59,11 @@ func runTables(args []string) error {
 		return err
 	}
 
-	pages := make([][]pdf.TextSpan, doc.NumPages())
-	for i := range pages {
-		spans, err := doc.Page(i).TextSpans()
-		if err != nil {
-			return fmt.Errorf("page %d: %w", i+1, err)
-		}
-		pages[i] = spans
+	tables, err := findTables(doc, tableOpts(*headers, *filter, *require, *anchor, *mergeGap, *maxRowGap))
+	if err != nil {
+		return err
 	}
-
-	table := pdf.FindTableAcrossPages(pages, tableOpts(*headers, *filter, *require, *anchor, *mergeGap, *maxRowGap))
-	if table == nil {
+	if len(tables) == 0 {
 		return fmt.Errorf("no table found in %s", paths[0])
 	}
 
@@ -80,11 +76,36 @@ func runTables(args []string) error {
 		defer f.Close()
 		w = f
 	}
-	if *format == "csv" {
-		return writeCSV(w, table, comma)
+	for i := range tables {
+		if i > 0 {
+			fmt.Fprintln(w)
+		}
+		if *format == "text" {
+			writeText(w, &tables[i], *colWidth)
+		} else if err := writeCSV(w, &tables[i], comma); err != nil {
+			return err
+		}
 	}
-	writeText(w, table, *colWidth)
 	return nil
+}
+
+func findTables(doc *pdf.Document, opts *pdf.TableOpts) ([]pdf.Table, error) {
+	if opts.AutoTune && opts.Headers == nil && opts.RequireAnyColumn == nil && opts.RowFilter == nil && opts.AnchorColumn == "" {
+		return doc.Tables()
+	}
+	pages := make([][]pdf.TextSpan, doc.NumPages())
+	for i := range pages {
+		spans, err := doc.Page(i).TextSpans()
+		if err != nil {
+			return nil, fmt.Errorf("page %d: %w", i+1, err)
+		}
+		pages[i] = spans
+	}
+	table := pdf.FindTableAcrossPages(pages, opts)
+	if table == nil {
+		return nil, nil
+	}
+	return []pdf.Table{*table}, nil
 }
 
 func tableOpts(headers, filter, require, anchor string, mergeGap, maxRowGap float64) *pdf.TableOpts {

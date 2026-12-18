@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -254,6 +255,7 @@ func (g *grid) table(spans []TextSpan) *Table {
 
 func (g grid) readRow(cells [][]TextSpan, y float64) (row Row, stacked bool) {
 	row = Row{Y: math.Inf(-1), Cells: make([]Cell, len(cells))}
+	crowded, oneLine := false, false
 	for c := range cells {
 		lines := groupRows(cells[c], defaultYTolerance)
 		var groups [][]TextSpan
@@ -268,19 +270,24 @@ func (g grid) readRow(cells [][]TextSpan, y float64) (row Row, stacked bool) {
 			}
 			lines = groupRows(cells[c], defaultYTolerance)
 		}
-		figures := 0
+		figures, bare := 0, 0
 		for _, line := range lines {
 			text := strings.TrimSpace(joinSpans(line.spans).Text)
 			if isFigure(text) {
 				figures++
+				if !strings.ContainsFunc(text, unicode.IsLetter) {
+					bare++
+				}
 			}
 			row.Cells[c].Text = strings.TrimSpace(row.Cells[c].Text + " " + text)
 			row.Cells[c].Spans = append(row.Cells[c].Spans, line.spans...)
 			row.Y = max(row.Y, line.y)
 		}
-		stacked = stacked || figures > 1
+		stacked = stacked || bare > 1
+		crowded = crowded || figures > 1
+		oneLine = oneLine || len(lines) == 1
 	}
-	return row, stacked
+	return row, stacked || crowded && !oneLine
 }
 
 func findPageTables(spans []TextSpan, paths *pathCollector) []Table {

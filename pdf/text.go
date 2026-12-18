@@ -239,7 +239,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 
 					// Sparse width array /W.
 					if wArr, ok := reader.ResolveArray(cidFont["W"]); ok {
-						wm := parseCIDWidths(wArr)
+						wm := parseCIDWidths(reader, wArr)
 						fontWidths[sname] = wm
 					}
 
@@ -1355,20 +1355,20 @@ func hexScalar(hex string) (rune, bool) {
 
 // parseCIDWidths parses a CIDFont /W array into a cid→width map.
 // Format: [ cid_start [w1 w2 ...] ] or [ cid_start cid_end w ]
-func parseCIDWidths(wArr Array) map[int]float64 {
+func parseCIDWidths(reader *Reader, wArr Array) map[int]float64 {
 	wm := make(map[int]float64)
 	i := 0
 	for i < len(wArr) {
-		cid := asInt(wArr[i])
+		cid := asInt(reader.Resolve(wArr[i]))
 		i++
 		if i >= len(wArr) {
 			break
 		}
-		switch v := wArr[i].(type) {
+		switch v := reader.Resolve(wArr[i]).(type) {
 		case Array:
 			// cid_start [w1 w2 w3 ...]
 			for j, w := range v {
-				wm[cid+j] = asFloat(w) / 1000.0
+				wm[cid+j] = asFloat(reader.Resolve(w)) / 1000.0
 			}
 			i++
 		default:
@@ -1376,9 +1376,9 @@ func parseCIDWidths(wArr Array) map[int]float64 {
 			if i+1 >= len(wArr) {
 				break
 			}
-			cidEnd := asInt(wArr[i])
+			cidEnd := asInt(v)
 			i++
-			width := asFloat(wArr[i]) / 1000.0
+			width := asFloat(reader.Resolve(wArr[i])) / 1000.0
 			i++
 			for c := cid; c <= cidEnd; c++ {
 				wm[c] = width

@@ -117,7 +117,30 @@ func (r *Reader) parseXRef() error {
 		return fmt.Errorf("parsing startxref offset: %w", err)
 	}
 
+	if last := lastPDF(r.data); startsXRef(last, int(offset)) {
+		r.data = last
+	}
 	return r.readXRefAt(int(offset))
+}
+
+func lastPDF(data []byte) []byte {
+	marker := []byte("%PDF-")
+	for {
+		next := bytes.Index(data[1:], marker)
+		if next < 0 {
+			return data
+		}
+		data = data[1+next:]
+	}
+}
+
+func startsXRef(data []byte, pos int) bool {
+	lex := NewLexer(data)
+	lex.SetPos(pos)
+	first, _ := lex.NextToken()
+	_, _ = lex.NextToken()
+	third, _ := lex.NextToken()
+	return first.Str == "xref" || first.Type == TNumber && third.Str == "obj"
 }
 
 func (r *Reader) readXRefAt(pos int) error {

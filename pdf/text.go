@@ -508,6 +508,13 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 
 	repositioned := true
 	showString := func(s string) {
+		if n := penCodeBytes(s); n <= len(s) && len(spans) > 0 {
+			x, y := applyMatrix6(ctm, tm[4], tm[5])
+			if spans[len(spans)-1].isLigatureOver(x, y) && decodeCode(toUnicodeMaps[fontName], s[:n]) == " " {
+				rec.show(TextSpan{}, advanceTextMatrix(s[:n]))
+				s = s[n:]
+			}
+		}
 		// The pen advances over every code, whether or not the font gives it a
 		// Unicode meaning: a string that decodes to nothing still occupies its
 		// width, and still has glyphs redaction may need to remove.
@@ -1048,6 +1055,16 @@ func (s TextSpan) end() float64 {
 		return s.EndX
 	}
 	return s.X + float64(utf8.RuneCountInString(s.Text))*s.em()*0.5
+}
+
+func (s TextSpan) isLigatureOver(x, y float64) bool {
+	r, size := utf8.DecodeRuneInString(s.Text)
+	if size != len(s.Text) || r < '\uFB00' || r > '\uFB06' {
+		return false
+	}
+	pen := TextSpan{X: x, Y: y}.turned(s.angle)
+	s = s.turned(s.angle)
+	return math.Abs(pen.Y-s.Y) <= lineYTolerance && pen.X > s.X && s.EndX-pen.X > letterGap(s.em())
 }
 
 // turned is the span turned clockwise by angle, which lays a baseline running

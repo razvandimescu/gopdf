@@ -460,3 +460,47 @@ func TestTableDrawnOneStringPerRow(t *testing.T) {
 		t.Errorf("got %d rows, want 4", got)
 	}
 }
+
+func TestSpaceDrawnInsideALigatureIsNotAWordBreak(t *testing.T) {
+	for _, tc := range []struct{ name, content, want string }{
+		{"space in a string of its own",
+			"72 700 Td (in) Tj 10 0 Td (\xaf) Tj 3 0 Td [( )200(ation)] TJ", "inﬂation"},
+		{"space that starts the next string",
+			"72 700 Td (in) Tj 10 0 Td (\xaf) Tj 3 0 Td -2 Tw ( ation) Tj", "inﬂation"},
+		{"up the page",
+			"0 1 -1 0 300 100 Tm (in) Tj 10 0 Td (\xaf) Tj 3 0 Td [( )200(ation)] TJ", "inﬂation"},
+		{"space after the ligature",
+			"72 700 Td (o) Tj 5 0 Td (\xae) Tj 6 0 Td ( act) Tj", "oﬁ act"},
+		{"space drawn inside a letter",
+			"72 700 Td (in) Tj 10 0 Td (a) Tj 2.5 0 Td [( )250(box)] TJ", "ina box"},
+		{"space on the line below",
+			"72 700 Td (\xae) Tj 3 -12 Td ( x) Tj", "ﬁ\n x"},
+		{"space before the ligature",
+			"84 700 Td (\xae) Tj -12 0 Td ( x) Tj", " x ﬁ"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := halfEmFontPDF(t, "BT /F1 10 Tf "+tc.content+" ET")
+			doc, err := OpenBytes(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Trim(docText(t, doc), "\n"); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if left := docText(t, removeText(t, data, tc.want)); strings.TrimSpace(left) != "" {
+				t.Errorf("removal left %q", left)
+			}
+		})
+	}
+}
+
+func TestRemoveTextKeepsThePenInPlaceAfterALigature(t *testing.T) {
+	data := halfEmFontPDF(t, "BT /F1 10 Tf 72 700 Td (\xaf) Tj 3 0 Td [( )200(ow)( rate)] TJ ET")
+	spans, err := removeText(t, data, " rate").Page(0).TextSpans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := spans[len(spans)-1]; last.Text != "ow" || math.Abs(last.X-78) > 0.01 {
+		t.Errorf("got %q at %.2f, want \"ow\" at 78", last.Text, last.X)
+	}
+}

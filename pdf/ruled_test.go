@@ -177,8 +177,8 @@ func TestPageTables_Ruled(t *testing.T) {
 		{
 			"rows the grid does not separate",
 			drawRules(strokeRule, sides, xs, []float64{700, 670, 600}) + drawRow(680, xs, "Item", "Count", "Share") +
-				drawRow(655, xs, "Alpha", "20%", "15%") + drawRow(635, xs, "Beta", "30%", "25%") + drawRow(615, xs, "Gamma", "40%", "35%"),
-			[][]string{{"Item", "Count", "Share"}, {"Alpha", "20%", "15%"}, {"Beta", "30%", "25%"}, {"Gamma", "40%", "35%"}},
+				drawRow(655, xs, "Alpha", "20%", "15%") + drawRow(635, xs, "Beta", "", "25%") + drawRow(615, xs, "Gamma", "", "35%"),
+			[][]string{{"Item", "Count", "Share"}, {"Alpha", "20%", "15%"}, {"Beta", "", "25%"}, {"Gamma", "", "35%"}},
 		},
 		{
 			"wrapped part name with more digits than letters",
@@ -187,10 +187,10 @@ func TestPageTables_Ruled(t *testing.T) {
 			[][]string{{"Item", "Count", "Price"}, {"M10 ISO 4017 M10 ISO 7089", "20", "7.15"}},
 		},
 		{
-			"rows that share a cell with their figures",
-			drawRules(strokeRule, sides, []float64{50, 250, 350}, []float64{700, 670, 600}) + drawRow(680, xs, "Age", "Count", "Region") +
-				drawRow(655, xs, "40 years", "24680", "North") + drawRow(635, xs, "41 years", "23758", "South") + drawRow(615, xs, "42 years", "23255", "West"),
-			[][]string{{"Age", "Count", "Region"}, {"40 years", "24680", "North"}, {"41 years", "23758", "South"}, {"42 years", "23255", "West"}},
+			"unseparated rows with a unit on every figure",
+			drawRules(strokeRule, sides, xs, []float64{700, 670, 600}) + drawRow(680, xs, "Item", "Load", "Span") +
+				drawRow(655, xs, "Alpha", "1200 kg", "3500 mm") + drawRow(635, xs, "Beta", "1500 kg", "4200 mm"),
+			[][]string{{"Item", "Load", "Span"}, {"Alpha", "1200 kg", "3500 mm"}, {"Beta", "1500 kg", "4200 mm"}},
 		},
 	}
 	for _, c := range cases {

@@ -11,6 +11,10 @@ func drawText(x, y float64, s string) string {
 	return fmt.Sprintf("BT /F1 10 Tf %g %g Td (%s) Tj ET\n", x, y, s)
 }
 
+func drawUpright(up, x, y float64, s string) string {
+	return fmt.Sprintf("BT /F1 10 Tf 0 %g %g 0 %g %g Tm (%s) Tj ET\n", up, -up, x, y, s)
+}
+
 func drawRow(y float64, xs []float64, cells ...string) string {
 	var b strings.Builder
 	for i, c := range cells {
@@ -185,6 +189,13 @@ func TestPageTables_Ruled(t *testing.T) {
 			drawRules(strokeRule, sides, xs, []float64{700, 670, 640}) + drawRow(680, xs, "Item", "Count", "Price") +
 				drawRow(655, xs, "M10 ISO 4017", "20", "7.15") + drawRow(643, xs, "M10 ISO 7089"),
 			[][]string{{"Item", "Count", "Price"}, {"M10 ISO 4017 M10 ISO 7089", "20", "7.15"}},
+		},
+		{
+			"headings that run up or down narrow columns",
+			drawRules(strokeRule, []float64{50, 190}, []float64{50, 150, 170, 190}, []float64{700, 610, 590, 570}) +
+				drawText(55, 650, "Item") + drawUpright(1, 163, 615, "Width in mm") + drawUpright(-1, 177, 690, "Depth in mm") +
+				drawRow(595, []float64{50, 150, 170}, "Alpha", "20", "35") + drawRow(575, []float64{50, 150, 170}, "Beta", "30", "45"),
+			[][]string{{"Item", "Width in mm", "Depth in mm"}, {"Alpha", "20", "35"}, {"Beta", "30", "45"}},
 		},
 		{
 			"unseparated rows with a unit on every figure",

@@ -71,6 +71,22 @@ func TestUpdatedFileReadsAsLastSaved(t *testing.T) {
 	}
 }
 
+// Word and PowerPoint save files whose xref table leaves packed objects to a stream that
+// only readers of object streams look for.
+func TestPackedObjectsBesideAnXRefTable(t *testing.T) {
+	var f savedFile
+	packed := f.saveFirst(4)
+	behind := packed + fmt.Sprintf("xref\n0 0\ntrailer\n<< /Root 1 0 R %s >>\nstartxref\n%d\n",
+		strings.Replace(f.prev, "Prev", "XRefStm", 1), len(packed))
+	nowhere := strings.Replace(string(testPDF(t, "old")), "trailer\n<<", "trailer\n<< /XRefStm 9", 1)
+
+	for name, file := range map[string]string{"listed in a stream": behind, "stream not where it should be": nowhere} {
+		if got := strings.TrimSpace(soleSpan(t, []byte(file)).Text); got != "old" {
+			t.Errorf("%s: got %q, want %q", name, got, "old")
+		}
+	}
+}
+
 // Most of these once overflowed the stack, which no caller can recover from, or
 // panicked.
 func TestDamagedStructureIsSurvived(t *testing.T) {

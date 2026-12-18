@@ -146,6 +146,36 @@ func TestPageTables_Ruled(t *testing.T) {
 			[][]string{{"Item", "Count", "Price"}, {"Alpha", "20", "7.15"}, {"Beta", "30", "8.15"}},
 		},
 		{
+			"columns the frame does not separate, below a title",
+			drawRules(strokeRule, sides, []float64{50, 150, 350}, []float64{730, 700, 670, 640, 610}) +
+				drawText(155, 710, "Taps in stock") + drawRow(680, xs, "Item", "Count", "Price") +
+				drawRow(650, xs, "Alpha", "20", "7.15") + drawRow(620, xs, "Beta", "30", "8.15"),
+			[][]string{{"Item", "Count", "Price"}, {"Alpha", "20", "7.15"}, {"Beta", "30", "8.15"}},
+		},
+		{
+			"one row of columns the frame does not separate",
+			drawRules(strokeRule, sides, []float64{50, 150, 350}, ys[:3]) +
+				drawRow(680, xs, "Item", "Count", "Price") + drawRow(650, xs, "Alpha", "20", "7.15"),
+			[][]string{{"Item", "Count          Price"}, {"Alpha", "20          7.15"}},
+		},
+		{
+			"two figures under one heading",
+			drawRules(strokeRule, sides, []float64{50, 150, 350}, ys) + drawRow(680, xs, "Item", "When") +
+				drawRow(650, xs, "Alpha", "01.02.2024", "12:30") + drawRow(620, xs, "Beta", "02.02.2024", "14:45"),
+			[][]string{{"Item", "When"}, {"Alpha", "01.02.2024          12:30"}, {"Beta", "02.02.2024          14:45"}},
+		},
+		{
+			"two figures in fewer than half of the cells",
+			drawRules(strokeRule, sides, []float64{50, 150, 350}, []float64{700, 670, 640, 610, 580, 550, 520}) +
+				drawRow(680, xs, "Item", "Sizes", "mm") + drawRow(650, xs, "Alpha", "20", "35") + drawRow(620, xs, "Beta", "30", "45") +
+				drawRow(590, xs, "Gamma", "40") + drawRow(560, xs, "Delta", "50") +
+				drawRow(535, xs, "Omega", "Width and depth") + drawRow(523, xs, "", "60", "75"),
+			[][]string{
+				{"Item", "Sizes          mm"}, {"Alpha", "20          35"}, {"Beta", "30          45"},
+				{"Gamma", "40"}, {"Delta", "50"}, {"Omega", "Width and depth 60          75"},
+			},
+		},
+		{
 			"header above the grid names an empty column",
 			drawRules(strokeRule, sides, xs, ys[1:]) + drawRow(680, xs, "Item", "Count", "Price") +
 				drawRow(650, xs, "Alpha", "20") + drawRow(620, xs, "Beta", "30"),

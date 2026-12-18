@@ -241,6 +241,11 @@ func (g *grid) table(spans []TextSpan) *Table {
 	if paired < 2 || 2*paired < ruled {
 		return nil
 	}
+	for c := range cols {
+		if holdsSeveralColumns(held, c, cols) {
+			return nil
+		}
+	}
 	t := &Table{Rows: read[1:]}
 	for c := range cols {
 		if slices.ContainsFunc(read, func(r Row) bool { return r.Cells[c].Text != "" }) {
@@ -255,6 +260,34 @@ func (g *grid) table(spans []TextSpan) *Table {
 		t.Rows[i].Cells = t.Rows[i].Cells[:len(t.Columns)]
 	}
 	return t
+}
+
+func holdsSeveralColumns(held [][]TextSpan, col, cols int) bool {
+	named, filled, crowded := false, 0, 0
+	for i := col; i < len(held); i += cols {
+		lines := groupRows(held[i], defaultYTolerance)
+		if len(lines) == 0 {
+			continue
+		}
+		names, figures := 0, 0
+		for _, phrase := range phrases(lines[0].spans) {
+			if isFigure(phrase.Text) {
+				figures++
+			} else {
+				names++
+			}
+		}
+		switch {
+		case figures > 1:
+			crowded++
+			filled++
+		case names > 1:
+			named = true
+		default:
+			filled++
+		}
+	}
+	return named && crowded > 1 && 2*crowded > filled
 }
 
 func (g grid) readRow(cells [][]TextSpan, y float64) (row Row, stacked bool) {

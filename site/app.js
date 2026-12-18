@@ -25,6 +25,7 @@ const reportUrl = (version) =>
 
 let reader;
 let dropBusyReader = () => {};
+let held;
 
 const startReader = () =>
   new Promise((resolve, reject) => {
@@ -40,7 +41,7 @@ const startReader = () =>
     };
     worker.onerror = () => reject(new Error('the worker did not start'));
   }).catch((error) => {
-    reader = undefined;
+    reader = held = undefined;
     throw error;
   });
 
@@ -55,7 +56,7 @@ const call = async (name, arg) => {
     const replaceReader = () => {
       worker.terminate();
       if (reader === mine) {
-        reader = undefined;
+        reader = held = undefined;
       }
     };
     const timer = setTimeout(() => {
@@ -66,7 +67,9 @@ const call = async (name, arg) => {
 
     port1.onmessage = ({ data }) => {
       clearTimeout(timer);
-      dropBusyReader = () => {};
+      if (dropBusyReader === replaceReader) {
+        dropBusyReader = () => {};
+      }
       port1.close();
       if (data.crashed) {
         replaceReader();
@@ -147,14 +150,13 @@ const moveFocus = (event) => {
     return;
   }
   event.preventDefault();
-  const cell = event.target;
-  const row = cell.parentElement;
-  const next = row.parentElement.rows[row.sectionRowIndex + step[0]]?.cells[cell.cellIndex + step[1]];
-  if (next) {
-    cell.tabIndex = -1;
-    next.tabIndex = 0;
-    next.focus();
-  }
+  const row = event.target.parentElement;
+  row.parentElement.rows[row.sectionRowIndex + step[0]]?.cells[event.target.cellIndex + step[1]]?.focus();
+};
+
+const keepOneTabStop = ({ target, currentTarget }) => {
+  currentTarget.querySelector('[tabindex="0"]').tabIndex = -1;
+  target.tabIndex = 0;
 };
 
 const csvOf = ({ columns, rows }) =>
@@ -201,6 +203,7 @@ const showTable = (table, sheet) => {
   );
   const body = make('tbody', {}, ...rows);
   body.addEventListener('keydown', moveFocus);
+  body.addEventListener('focusin', keepOneTabStop);
   const head = make('tr', {}, ...table.columns.map((name) => make('th', { scope: 'col', textContent: name })));
 
   return make(
@@ -237,9 +240,18 @@ const showPage = ({ width, height, spans, tables }) => {
   at('bench').hidden = false;
 };
 
-let openFile = { turn: 0 };
+let openFile = {};
+let turn = 0;
+
+const openData = (data) => {
+  held = data;
+  return call('open', data);
+};
 
 const readPage = async (file, index) => {
+  if (held !== file.data) {
+    await openData(file.data);
+  }
   const { value: page, ms } = await call('page', index);
   return { ...file, index, page, ms };
 };
@@ -255,71 +267,55 @@ const show = (file) => {
   say(`${name}: ${countOf(page.tables.length, 'table')} on page ${index + 1}, read in ${ms < 1 ? 'under 1' : Math.round(ms)}\u00a0ms.`);
 };
 
-const takeTurn = () => {
-  openFile = { ...openFile, turn: openFile.turn + 1 };
-  return openFile.turn;
-};
-
 const attempt = async (name, work) => {
-  const turn = takeTurn();
-  const current = () => openFile.turn === turn;
+  const mine = ++turn;
+  dropBusyReader();
+  const latest = (promise) =>
+    new Promise((resolve, reject) => {
+      promise.then(
+        (value) => mine === turn && resolve(value),
+        (error) => mine === turn && reject(error),
+      );
+    });
   try {
-    await work(turn, current);
+    await work(latest);
   } catch (error) {
-    if (current()) {
-      at('bench').hidden ||= openFile.name !== name;
-      say(`gopdf could not read ${name}: ${error.message}. Try another file.`, true);
-    }
+    at('bench').hidden ||= openFile.name !== name;
+    say(`gopdf could not read ${name}: ${error.message}. Try another file.`, true);
   }
 };
 
 const read = (name, bytes) =>
-  attempt(name, async (turn, current) => {
+  attempt(name, async (latest) => {
     say(`Loading gopdf (1.3 MB), then reading ${name}…`);
-    dropBusyReader();
-    const [data, worker] = await Promise.all([bytes(), ready().catch(() => null)]);
-    if (!current()) {
-      return;
-    }
+    const [buffer, worker] = await latest(Promise.all([bytes(), ready().catch(() => null)]));
     if (!worker) {
       say('gopdf did not load. Reload the page.', true);
       return;
     }
     say(`Reading ${name}…`);
-    const { value: pages } = await call('open', new Uint8Array(data));
+    const data = new Uint8Array(buffer);
+    const { value: pages } = await latest(openData(data));
     if (!pages) {
       throw new Error('it has no pages');
     }
 
-    let first;
-    for (let index = 0; index < pages && current(); index++) {
-      const file = await readPage({ name, pages, turn }, index);
-      first ??= file;
-      if (file.page.tables.length) {
-        first = file;
-        break;
-      }
-      if (current() && index % 25 === 24) {
+    let best;
+    for (let index = 0; index < pages && !best?.page.tables.length; index++) {
+      const file = await latest(readPage({ name, pages, data }, index));
+      best = file.page.tables.length ? file : (best ?? file);
+      if (index % 25 === 24) {
         say(`Looking for a table in ${name}: page ${index + 1} of ${pages}`);
       }
     }
-    if (current()) {
-      show(first);
-      if (pages > 1 && !first.page.tables.length) {
-        say(`${name}: no table on any of ${pages} pages.`);
-      }
+    show(best);
+    if (pages > 1 && !best.page.tables.length) {
+      say(`${name}: no table on any of ${pages} pages.`);
     }
   });
 
-const turnPage = (step) => {
-  const { name, pages, index } = openFile;
-  attempt(name, async (turn, current) => {
-    const file = await readPage({ name, pages, turn }, index + step);
-    if (current()) {
-      show(file);
-    }
-  });
-};
+const turnPage = (step) =>
+  attempt(openFile.name, async (latest) => show(await latest(readPage(openFile, openFile.index + step))));
 
 const readFile = (file) => file && read(file.name, () => file.arrayBuffer());
 
@@ -330,25 +326,16 @@ at('file').addEventListener('change', ({ target }) => {
   target.value = '';
 });
 
-const isFile = (event) => event.dataTransfer?.types.includes('Files');
-
-addEventListener('dragover', (event) => {
-  if (isFile(event)) {
-    event.preventDefault();
-    document.body.classList.add('dropping');
+const drag = (event) => {
+  if (!event.dataTransfer?.types.includes('Files')) {
+    return;
   }
-});
-addEventListener('dragleave', (event) => {
-  if (!event.relatedTarget) {
-    document.body.classList.remove('dropping');
-  }
-});
-addEventListener('drop', (event) => {
-  if (isFile(event)) {
-    event.preventDefault();
-    document.body.classList.remove('dropping');
+  event.preventDefault();
+  document.body.classList.toggle('dropping', event.type === 'dragover' || Boolean(event.relatedTarget));
+  if (event.type === 'drop') {
     readFile(event.dataTransfer.files[0]);
   }
-});
+};
+['dragover', 'dragleave', 'drop'].forEach((type) => addEventListener(type, drag));
 
 read(SAMPLE, async () => (await fetch(SAMPLE)).arrayBuffer());

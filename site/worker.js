@@ -14,8 +14,12 @@ onmessage = ({ data: { name, arg }, ports: [reply] }) => {
   const started = performance.now();
 
   try {
-    reply.postMessage({ ...gopdf[name](arg), ms: performance.now() - started });
+    const result = gopdf[name](arg);
+    if (!result) {
+      throw new Error('gopdf stopped');
+    }
+    reply.postMessage({ ...result, ms: performance.now() - started });
   } catch (error) {
-    reply.postMessage({ error: String(error), crashed: true });
+    reply.postMessage({ error: error.message, crashed: true });
   }
 };

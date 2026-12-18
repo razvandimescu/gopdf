@@ -2,7 +2,7 @@ name: Demo Page
 
 on:
   release:
-    types: [published]
+    types: [released]
 
 permissions:
   contents: read

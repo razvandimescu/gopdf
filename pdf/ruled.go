@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -271,7 +272,7 @@ func (g grid) readRow(cells [][]TextSpan, y float64) (row Row, stacked bool) {
 		figures := 0
 		for _, line := range lines {
 			text := strings.TrimSpace(joinSpans(line.spans).Text)
-			if isFigure(text) {
+			if slices.ContainsFunc(phraseGroups(line.spans), isPlainFigure) {
 				figures++
 			}
 			row.Cells[c].Text = strings.TrimSpace(row.Cells[c].Text + " " + text)
@@ -281,6 +282,11 @@ func (g grid) readRow(cells [][]TextSpan, y float64) (row Row, stacked bool) {
 		stacked = stacked || figures > 1
 	}
 	return row, stacked
+}
+
+func isPlainFigure(spans []TextSpan) bool {
+	text := joinSpans(spans).Text
+	return isFigure(text) && !strings.ContainsFunc(text, unicode.IsLetter)
 }
 
 func findPageTables(spans []TextSpan, paths *pathCollector) []Table {

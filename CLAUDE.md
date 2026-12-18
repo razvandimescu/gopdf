@@ -30,6 +30,7 @@ Pipeline: **Lexer** (bytes→tokens) → **Parser** (tokens→objects) → **Rea
 - `document.go` — Public API: `Document`/`Page` types wrapping the internals
 - `reader.go` — PDF structure: xref tables/streams, object resolution with caching, stream decompression (FlateDecode/LZW/ASCII85/ASCIIHex), filter chains, PNG predictors, compressed object streams (ObjStm), font/CMap/encoding helpers, resource inheritance
 - `text.go` — Content stream interpretation: all text operators (BT/ET/Tf/Tm/Td/TJ/Tj/T\*/'/"), graphics state stack (q/Q), CTM tracking (cm), Form XObject recursion (Do), MarkedContent/ActualText (BMC/BDC/EMC), CIDFont 2-byte handling, page rotation
+- `ruled.go` — Tables from ruling lines, for `Page.Tables()` only: `pathCollector` also keeps strokes and, per span, where its blanks are, so a string that crosses a drawn rule can be cut there. Spans themselves must not change when paths are collected (`TestPathCaptureLeavesTextUnchanged`). `FindTables` still reads the whole page; its rows that a grid already holds are dropped
 - `writer.go` — PDF serializer: object writing, FlateDecode compression, xref table generation
 - `merge.go` — PDF merge: deep object graph copy with Ref remapping, page tree construction, `MergeFiles`/`MergeBytes`/`Merger` API
 - `rewrite.go` — Single-document rewrite: `Reader.Rewrite` replaces named stream objects in place (reusing `merge.go`'s copy machinery). Its consumer is [gopdf-xfa](https://github.com/razvandimescu/gopdf-xfa), an external module — keep it working against the public API only

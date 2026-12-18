@@ -96,7 +96,7 @@ All five extract tables. The dependencies are the direct `require` lines of each
 
 ### When to use something else
 
-- **[pdfgrab](https://github.com/hallelx2/pdfgrab)** or **[gxpdf](https://github.com/coregx/gxpdf)** — for tables drawn with ruling lines. gxpdf also reports cells that span rows or columns. gopdf finds columns from the text alone.
+- **[pdfgrab](https://github.com/hallelx2/pdfgrab)** or **[gxpdf](https://github.com/coregx/gxpdf)** — for tables drawn with ruling lines on the command line, or for cells that span rows or columns, which gxpdf reports. gopdf reads ruling lines in `Page.Tables()` only.
 - **[pdfcpu](https://github.com/pdfcpu/pdfcpu)** — for document operations as your primary need: encryption, form filling, optimization, page manipulation, or a batch CLI. It is more mature and more broadly tested than gopdf on all of them.
 - **[unipdf](https://github.com/unidoc/unipdf)** — for breadth and commercial support, if its licence terms work for you.
 - **[go-pdf/fpdf](https://github.com/go-pdf/fpdf)** — for generating documents with embedded fonts and rich layout. gopdf's creator covers the standard 14 fonts only.
@@ -161,7 +161,7 @@ import "github.com/razvandimescu/gopdf/pdf"
 
 - **Redaction covers two operations with different guarantees.** `RemoveText` / `RemoveRegion` delete the glyphs from the page content streams and the Form XObjects those pages draw — and nothing else in the file (see [the table in Redaction](pdf/README.md#redaction)). `RedactText` / `Redact` only draw a rectangle: the text stays in the content stream and remains recoverable by copy/paste or any PDF parser.
 - **Reading encrypted PDFs is supported; writing them is not.** Output from merge, rewrite and creation is always unencrypted, so an encrypted input is effectively decrypted by any operation that writes it back out. Public-key (certificate) security handlers are not supported.
-- **Tables are found from the text alone.** Ruling lines are not read and a cell that spans rows or columns is not reported as one. Chart labels next to text can come out as a small table.
+- **Only `Page.Tables()` reads ruling lines.** `FindTable`, `FindTables`, `FindTableAcrossPages` and `gopdf tables` find tables from the text alone. `Page.Tables()` needs rules in both directions. A column with figures outside the drawn grid can be left out. A cell that spans rows or columns gives its text to its first position and is not reported as one. Chart labels next to text can come out as a small table.
 - **`gopdf tables` takes the header row that the rows below it fill.** Running
   text can line up in columns by chance. For this reason, headings that read as
   fragments count only when figures fill at least half of the cells below them.

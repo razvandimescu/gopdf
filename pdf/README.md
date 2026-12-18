@@ -341,6 +341,7 @@ pdf/
   text.go       Content stream -> positioned text spans -> line reconstruction
   layout.go     Layout text: rows within half an em, runs placed at their columns
   table.go      Table detection: header anchors, gap-based auto-detect, multi-page
+  ruled.go      Tables read from the grid of ruling lines a page draws
   writer.go     PDF object serializer, xref generation, FlateDecode compression
   merge.go      PDF merge: size constraints (fail/truncate/shrink), stream dedup, JPEG recompression
   rewrite.go    Replaces stream objects in a single document in place

@@ -63,6 +63,9 @@ type pathCollector struct {
 	start, last [2]float64
 	closed      bool // the last subpath was closed; the next segment starts a new one at start
 	fills       []filledPath
+
+	strokes []filledPath
+	blanks  []*[]wideSpace
 }
 
 func (c *pathCollector) construct(op string, operands []any) {

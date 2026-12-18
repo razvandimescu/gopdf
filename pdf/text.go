@@ -464,9 +464,9 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			angle
 	}
 
-	wideSpacesIn := func(s string, widestBlank, angle float64) *[]wideSpace {
+	blanksIn := func(s string, widestBlank, angle, ems float64) *[]wideSpace {
 		hScale := th / 100
-		wide := wideSpaceEms * math.Abs(fontSize*hScale)
+		wide := ems * math.Abs(fontSize*hScale)
 		if widestBlank < wide || wide == 0 || math.Abs(angle) > angleTolerance {
 			return nil
 		}
@@ -527,12 +527,15 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 			angle:        angle,
 			endY:         endY,
 			repositioned: repositioned,
-			wideSpaces:   wideSpacesIn(s, widestBlank, angle),
+			wideSpaces:   blanksIn(s, widestBlank, angle, wideSpaceEms),
 		}
 		repositioned = false
 		rec.show(span, glyphs)
 		if decoded != "" {
 			spans = append(spans, span)
+			if paths != nil {
+				paths.blanks = append(paths.blanks, blanksIn(s, widestBlank, angle, anyBlankEms))
+			}
 		}
 	}
 
@@ -796,10 +799,13 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 		case "h":
 			paths.closeSubpath()
 		case "f", "F", "B", "b":
+			paths.stroke(op, ctm)
 			paths.fill(ctm, false)
 		case "f*", "B*", "b*":
+			paths.stroke(op, ctm)
 			paths.fill(ctm, true)
 		case "n", "S", "s":
+			paths.stroke(op, ctm)
 			paths.discard()
 		}
 

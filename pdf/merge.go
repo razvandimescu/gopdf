@@ -330,20 +330,14 @@ func (m *Merger) MergeWithOptions(opts MergeOptions) (*MergeResult, error) {
 }
 
 // filterNames extracts the filter name(s) from a stream dict's /Filter entry.
-func filterNames(d Dict) []Name {
-	if f, ok := d.Name("Filter"); ok {
-		return []Name{f}
-	}
-	if fa, ok := d.Array("Filter"); ok {
-		var names []Name
-		for _, item := range fa {
-			if n, ok := item.(Name); ok {
-				names = append(names, n)
-			}
+func (r *Reader) filterNames(d Dict) []Name {
+	var names []Name
+	for _, item := range r.resolveList(d["Filter"]) {
+		if n, ok := item.(Name); ok {
+			names = append(names, n)
 		}
-		return names
 	}
-	return nil
+	return names
 }
 
 // copyContext tracks object remapping for a single source document.
@@ -464,7 +458,7 @@ func (ctx *copyContext) copyStream(ref Ref, stream *Stream) {
 		return
 	}
 	data := stream.Raw
-	if ctx.imageQuality > 0 && isDCTDecode(stream.Dict) {
+	if ctx.imageQuality > 0 && ctx.reader.isDCTDecode(stream.Dict) {
 		if recompressed := recompressJPEG(data, ctx.imageQuality); recompressed != nil {
 			data = recompressed
 		}
@@ -494,8 +488,8 @@ func recompressJPEG(data []byte, quality int) []byte {
 	return buf.Bytes()
 }
 
-func isDCTDecode(d Dict) bool {
-	filters := filterNames(d)
+func (r *Reader) isDCTDecode(d Dict) bool {
+	filters := r.filterNames(d)
 	return len(filters) > 0 && filters[0] == "DCTDecode"
 }
 

@@ -287,6 +287,9 @@ Text is deleted from the page content stream. That is a narrower claim than
 "secure redaction", and deliberately so: a document can carry the same string
 in half a dozen other places, and which of them matter is yours to judge.
 
+`Apply` returns an error if gopdf cannot decode the content of a page it
+changes. When it removes text, it does the same for a form that a page draws.
+
 The claim is checked against real documents, not only ones this library wrote:
 the test suite redacts a corpus of PDFs from assorted producers and reads the
 output back with [MuPDF](https://mupdf.com) and [Poppler](https://poppler.freedesktop.org),

@@ -15,11 +15,13 @@ type Array []any
 // Stream is a PDF stream object (dictionary + decoded bytes; an image's are left
 // as the file holds them).
 // Raw holds the original pre-filter bytes when available, so callers (e.g. merge)
-// can re-emit the stream verbatim with its source Filter/DecodeParms.
+// can re-emit the stream verbatim with its source Filter/DecodeParms. A stream
+// that cannot be decoded has Raw and err, and no Data.
 type Stream struct {
 	Dict Dict
 	Data []byte
 	Raw  []byte
+	err  error
 }
 
 // Name returns the value at key as a PDF name.

@@ -502,6 +502,41 @@ func TestFindTables_TextReachingIntoAGapNarrowsIt(t *testing.T) {
 	}
 }
 
+func TestColumnGap(t *testing.T) {
+	sized := func(text string, size float64) TextSpan { return TextSpan{Text: text, FontSize: size} }
+	for _, c := range []struct {
+		name      string
+		opts      *TableOpts
+		prev, cur TextSpan
+		want      float64
+	}{
+		{"small text", nil, sized("Hinge", 7), sized("Steel", 7), 7},
+		{"large text", nil, sized("Hinge", 24), sized("Steel", 24), 10},
+		{"two figures", nil, sized("-84.20", 8), sized("1,310.55", 8), 4},
+		{"name beside a figure", nil, sized("Hinge", 8), sized("1,310.55", 8), 8},
+		{"gap set by the caller", &TableOpts{MinGap: 15}, sized("-84.20", 8), sized("1,310.55", 8), 15},
+	} {
+		if got := c.opts.columnGap(c.prev, c.cur); got != c.want {
+			t.Errorf("%s: gap = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestFindTables_AmountCloseToTheBalance(t *testing.T) {
+	page := rowsAt(700, 14, []float64{50, 130, 330, 392},
+		[]string{"03/05/2024", "Card payment, Bakery", "-1,084.20", "12,310.55"},
+		[]string{"04/05/2024", "Transfer from savings", "+2,300.00", "14,610.55"},
+		[]string{"06/05/2024", "Direct debit, Power", "-1,061.15", "13,549.40"},
+		[]string{"09/05/2024", "Standing order, rent", "-1,720.00", "11,829.40"},
+	)
+	assertOneTable(t, FindTables(page, nil), [][]string{
+		{"03/05/2024", "Card payment, Bakery", "-1,084.20", "12,310.55"},
+		{"04/05/2024", "Transfer from savings", "+2,300.00", "14,610.55"},
+		{"06/05/2024", "Direct debit, Power", "-1,061.15", "13,549.40"},
+		{"09/05/2024", "Standing order, rent", "-1,720.00", "11,829.40"},
+	})
+}
+
 func TestFindTables_MultiLineRecords(t *testing.T) {
 	spans := []TextSpan{
 		makeSpan(50, 700, "Date"),

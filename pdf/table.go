@@ -13,6 +13,7 @@ const (
 	defaultWrapTolerance = 15.0
 	defaultMinColumns    = 3
 	defaultMinGap        = 10.0
+	figureGapEms         = 0.5
 	maxWrapXDistance     = 30.0 // max horizontal distance for header continuation merging
 	anchorClusterTol     = 5.0  // X-distance for clustering span start positions
 	anchorMinRowFrac     = 0.15 // fraction of rows an anchor must appear in
@@ -86,7 +87,8 @@ type TableOpts struct {
 	WrapTolerance float64
 
 	// MinGap is the minimum horizontal gap (pt) between spans for
-	// auto-detection to treat as a column separator. Default: 10.
+	// auto-detection to treat as a column separator. Default: the text
+	// size, half of it between two figures, and at most 10.
 	MinGap float64
 
 	// MaxRowGap is the maximum Y-distance (pt) between consecutive
@@ -157,6 +159,17 @@ func (o *TableOpts) minGap() float64 {
 		return o.MinGap
 	}
 	return defaultMinGap
+}
+
+func (o *TableOpts) columnGap(prev, cur TextSpan) float64 {
+	if o != nil && o.MinGap > 0 {
+		return o.MinGap
+	}
+	gap := cur.em()
+	if isFigure(prev.Text) && isFigure(cur.Text) {
+		gap *= figureGapEms
+	}
+	return min(gap, defaultMinGap)
 }
 
 func (o *TableOpts) maxRowGap() float64 {
@@ -1577,7 +1590,7 @@ func findTablesByGaps(spans []TextSpan, opts *TableOpts) []Table {
 		return nil
 	}
 	minCols := opts.minCols()
-	corridors := traceCorridors(rows, opts.minGap())
+	corridors := traceCorridors(rows, opts)
 	claimed := make([]bool, len(rows))
 	tables := gapTables(rows, corridors, claimed, minCols, opts, func(t *Table) bool { return len(t.Columns) >= minCols })
 	if opts == nil || opts.MinColumns <= 0 {
@@ -1656,10 +1669,11 @@ type corridor struct {
 	blocked bool
 }
 
-func traceCorridors(rows []tableRow, minGap float64) []corridor {
+func traceCorridors(rows []tableRow, opts *TableOpts) []corridor {
+	minGap := opts.minGap()
 	var done, open []corridor
 	for i, row := range rows {
-		gaps := wideGaps(row, minGap)
+		gaps := wideGaps(row, opts)
 		used := make([]bool, len(gaps))
 		left, right := row.spans[0].X, row.spans[len(row.spans)-1].end()
 		var next []corridor
@@ -1692,11 +1706,12 @@ func traceCorridors(rows []tableRow, minGap float64) []corridor {
 	return slices.DeleteFunc(append(done, open...), func(c corridor) bool { return len(c.rows) < minCorridorRows })
 }
 
-func wideGaps(row tableRow, minGap float64) []corridor {
+func wideGaps(row tableRow, opts *TableOpts) []corridor {
 	var gaps []corridor
 	for j := 1; j < len(row.spans); j++ {
-		lo, hi := row.spans[j-1].end(), row.spans[j].X
-		if hi-lo > minGap {
+		prev, cur := row.spans[j-1], row.spans[j]
+		lo, hi := prev.end(), cur.X
+		if hi-lo > opts.columnGap(prev, cur) {
 			gaps = append(gaps, corridor{lo: lo, hi: hi})
 		}
 	}

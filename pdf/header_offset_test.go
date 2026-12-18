@@ -2,6 +2,8 @@ package pdf
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -60,5 +62,48 @@ func TestHeaderOffsetCleanFile(t *testing.T) {
 	clean := testPDF(t, "No envelope here")
 	if got := headerOffset(clean); got != 0 {
 		t.Fatalf("headerOffset on clean file: got %d, want 0", got)
+	}
+}
+
+func withPDFBeforeXRef(t *testing.T, outer, inner []byte) []byte {
+	t.Helper()
+	xref := bytes.LastIndex(outer, []byte("\nxref")) + 1
+	startxref := bytes.LastIndex(outer, []byte("startxref"))
+	if xref == 0 || startxref < xref {
+		t.Fatal("outer PDF has no xref table")
+	}
+	tail := fmt.Sprintf("startxref\n%d\n%%%%EOF\n", xref+len(inner))
+	return slices.Concat(outer[:xref], inner, outer[xref:startxref], []byte(tail))
+}
+
+func TestSecondPDFHeader(t *testing.T) {
+	long := testPDF(t, "aaaa", "the first file holds more text than the last")
+	first, last := testPDF(t, "aaaa"), testPDF(t, "bbbb")
+	if len(first) != len(last) {
+		t.Fatalf("equal-length PDFs needed, got %d and %d bytes", len(first), len(last))
+	}
+
+	for _, c := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"joined after a longer PDF", slices.Concat(long, last), "bbbb"},
+		{"joined after a PDF of equal length", slices.Concat(first, last), "bbbb"},
+		{"held inside a PDF", withPDFBeforeXRef(t, last, first), "bbbb"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc, err := OpenBytes(c.data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := doc.Text()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(text); got != c.want {
+				t.Errorf("text: got %q, want %q", got, c.want)
+			}
+		})
 	}
 }

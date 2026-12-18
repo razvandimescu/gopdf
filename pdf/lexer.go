@@ -48,7 +48,7 @@ func NewLexer(data []byte) *Lexer {
 func (l *Lexer) Pos() int { return l.pos }
 
 // SetPos seeks to byte offset p.
-func (l *Lexer) SetPos(p int) { l.pos = p }
+func (l *Lexer) SetPos(p int) { l.pos = max(p, 0) }
 
 // AtEnd reports whether the whole input has been consumed.
 func (l *Lexer) AtEnd() bool { return l.pos >= len(l.data) }

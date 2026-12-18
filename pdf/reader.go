@@ -13,19 +13,14 @@ import (
 	"strings"
 )
 
-// compressedRef records an object stored inside an ObjStm.
-type compressedRef struct {
-	StreamObj int // object number of the containing ObjStm
-	Index     int // index within the ObjStm
-}
-
 // Reader reads and resolves objects from a PDF file.
 type Reader struct {
 	data       []byte
-	xref       map[int]int64         // object number → byte offset (type 1)
-	compressed map[int]compressedRef // object number → ObjStm ref (type 2)
+	xref       map[int]int64 // object number → byte offset (type 1)
+	compressed map[int]int   // object number → number of its ObjStm (type 2)
 	trailer    Dict
 	cache      map[int]any
+	sections   map[int]bool // offsets of the xref sections read so far
 	crypt      *encryptInfo // nil when the document is not encrypted
 }
 
@@ -38,8 +33,9 @@ func Open(data []byte, opts ...Option) (*Reader, error) {
 	r := &Reader{
 		data:       data[headerOffset(data):],
 		xref:       make(map[int]int64),
-		compressed: make(map[int]compressedRef),
+		compressed: make(map[int]int),
 		cache:      make(map[int]any),
+		sections:   make(map[int]bool),
 	}
 	if err := r.parseXRef(); err != nil {
 		return nil, fmt.Errorf("parsing xref: %w", err)
@@ -143,7 +139,14 @@ func startsXRef(data []byte, pos int) bool {
 	return first.Str == "xref" || first.Type == TNumber && third.Str == "obj"
 }
 
+// readXRefAt reads the xref section at pos, then the older ones it leads to. An
+// object stays where the first section to define it says: that is the newest.
 func (r *Reader) readXRefAt(pos int) error {
+	if r.sections[pos] {
+		return nil
+	}
+	r.sections[pos] = true
+
 	// Check if it's a traditional xref table or an xref stream.
 	lex := NewLexer(r.data)
 	lex.SetPos(pos)
@@ -294,6 +297,9 @@ func (r *Reader) readXRefStream(pos int) error {
 	}
 	w := [3]int{asInt(wArr[0]), asInt(wArr[1]), asInt(wArr[2])}
 	entrySize := w[0] + w[1] + w[2]
+	if min(w[0], w[1], w[2]) < 0 || max(w[0], w[1], w[2]) > 8 || entrySize == 0 {
+		return fmt.Errorf("xref stream has field widths %v", w)
+	}
 
 	// Parse Size.
 	size, _ := d.Int("Size")
@@ -327,21 +333,17 @@ func (r *Reader) readXRefStream(pos int) error {
 				typ = field(w[0])
 			}
 			f2 := field(w[1])
-			f3 := field(w[2])
+			field(w[2])
 
 			num := startObj + j
+			if r.defines(Ref{Num: num}) {
+				continue
+			}
 			switch typ {
 			case 1: // in-use, uncompressed
-				if _, exists := r.xref[num]; !exists {
-					r.xref[num] = f2
-				}
+				r.xref[num] = f2
 			case 2: // compressed in object stream
-				if _, exists := r.compressed[num]; !exists {
-					r.compressed[num] = compressedRef{
-						StreamObj: int(f2),
-						Index:     int(f3),
-					}
-				}
+				r.compressed[num] = int(f2)
 			}
 		}
 	}
@@ -569,7 +571,7 @@ func lzwDecode(data []byte, early int) ([]byte, error) {
 
 func applyPredictorWithParms(data []byte, dp Dict) ([]byte, error) {
 	predictor, _ := dp.Int("Predictor")
-	if predictor <= 1 {
+	if predictor <= 1 || len(data) == 0 {
 		return data, nil
 	}
 
@@ -643,9 +645,9 @@ func decodeASCIIHex(data []byte) ([]byte, error) {
 // bytesPerPixel is the stride to the left neighbor (e.g. 3 for RGB-8).
 func pngUnpredict(data []byte, bytesPerRow, bytesPerPixel int) ([]byte, error) {
 	rowSize := bytesPerRow + 1 // +1 for filter byte
-	if len(data)%rowSize != 0 {
+	if rowSize < 1 || len(data)%rowSize != 0 {
 		// Try without assuming filter byte (some PDFs).
-		if len(data)%bytesPerRow == 0 {
+		if bytesPerRow > 0 && len(data)%bytesPerRow == 0 {
 			return data, nil
 		}
 		return nil, fmt.Errorf("PNG predictor: data len %d not divisible by row size %d", len(data), rowSize)
@@ -729,109 +731,61 @@ func abs(x int) int {
 }
 
 // Resolve dereferences a Ref to its underlying object.
-// Non-Ref values are returned as-is. An object that refers to itself before it
-// is read sees null there.
+// Non-Ref values are returned as-is. An object that cannot be read is nil, and
+// so is one that refers to itself, while it is being read.
 func (r *Reader) Resolve(obj any) any {
 	ref, ok := obj.(Ref)
 	if !ok {
 		return obj
 	}
-	if cached, ok := r.cache[ref.Num]; ok {
+	if cached, ok := r.cache[ref.Num]; ok || !r.defines(ref) {
 		return cached
 	}
 	r.cache[ref.Num] = nil
 
-	// Check for compressed object first.
-	if cref, ok := r.compressed[ref.Num]; ok {
-		parsed := r.resolveFromObjStm(cref)
-		if parsed != nil {
-			r.cache[ref.Num] = parsed
-			return parsed
-		}
+	if objStm, ok := r.compressed[ref.Num]; ok {
+		r.cacheObjStm(objStm)
+	} else {
+		r.cache[ref.Num], _ = r.parseObjectAt(int(r.xref[ref.Num]))
 	}
-
-	offset, ok := r.xref[ref.Num]
-	if !ok {
-		return nil
-	}
-	parsed, err := r.parseObjectAt(int(offset))
-	if err != nil {
-		return nil
-	}
-	r.cache[ref.Num] = parsed
-	return parsed
+	return r.cache[ref.Num]
 }
 
-// resolveFromObjStm extracts an object from a compressed object stream.
+// cacheObjStm caches the objects that the file takes from an object stream, and
+// not the superseded ones the stream still holds. Object streams do not nest.
 //
 // Objects here are parsed straight out of the containing ObjStm's already
 // decrypted body, so their strings are plaintext. They must never pass through
 // decryptStrings — routing this via parseObjectAt would decrypt them a second
 // time and silently corrupt every string in the document.
-func (r *Reader) resolveFromObjStm(cref compressedRef) any {
-	// First, resolve the ObjStm itself (it must be a regular stream).
-	stmObj := r.Resolve(Ref{Num: cref.StreamObj})
-	stream, ok := stmObj.(*Stream)
+func (r *Reader) cacheObjStm(objStm int) {
+	if _, nested := r.compressed[objStm]; nested {
+		return
+	}
+	stream, ok := r.Resolve(Ref{Num: objStm}).(*Stream)
 	if !ok {
-		return nil
+		return
 	}
+	n, _ := stream.Dict.Int("N")
+	first, _ := stream.Dict.Int("First")
 
-	stmDict := stream.Dict
-	n, _ := stmDict.Int("N")
-	first, _ := stmDict.Int("First")
-
-	if n == 0 || first == 0 {
-		return nil
-	}
-
-	// Parse the header: N pairs of (objNum byteOffset).
-	parser := NewParser(stream.Data)
-
-	type objEntry struct {
-		Num    int
-		Offset int
-	}
-	entries := make([]objEntry, n)
+	// The header is N pairs of (objNum byteOffset).
+	header, body := NewParser(stream.Data), NewParser(stream.Data)
 	for i := 0; i < n; i++ {
-		numObj, err := parser.ParseObject()
+		numObj, _ := header.ParseObject()
+		offObj, err := header.ParseObject()
 		if err != nil {
-			return nil
+			return
 		}
-		offObj, err := parser.ParseObject()
-		if err != nil {
-			return nil
-		}
-		entries[i] = objEntry{Num: asInt(numObj), Offset: asInt(offObj)}
-	}
-
-	// Parse the object at the given index.
-	if cref.Index >= len(entries) {
-		return nil
-	}
-
-	objOffset := first + entries[cref.Index].Offset
-	p := NewParser(stream.Data[objOffset:])
-	obj, err := p.ParseObject()
-	if err != nil {
-		return nil
-	}
-
-	// Cache all objects from this ObjStm while we're at it.
-	for i, entry := range entries {
-		if _, exists := r.cache[entry.Num]; exists {
+		num := asInt(numObj)
+		if r.compressed[num] != objStm || r.cache[num] != nil {
 			continue
 		}
-		off := first + entry.Offset
-		pp := NewParser(stream.Data[off:])
-		o, err := pp.ParseObject()
-		if err != nil {
-			continue
+		body.lex.SetPos(first + asInt(offObj))
+		if obj, err := body.ParseObject(); err == nil {
+			r.cache[num] = obj
 		}
-		r.cache[entry.Num] = o
-		_ = i
 	}
-
-	return obj
 }
 
 // ResolveDict resolves and type-asserts to Dict.
@@ -885,7 +839,7 @@ func (r *Reader) parseObjectAt(pos int) (any, error) {
 	}
 
 	// This is the only place strings are decrypted, which is what keeps objects
-	// unpacked from an ObjStm correct — see resolveFromObjStm.
+	// unpacked from an ObjStm correct — see cacheObjStm.
 	return r.decryptStrings(obj, num, gen), nil
 }
 
@@ -921,14 +875,16 @@ func (r *Reader) Pages() ([]Dict, error) {
 		return nil, fmt.Errorf("no Pages in catalog")
 	}
 	var pages []Dict
-	r.collectPages(pagesRef, &pages, make(Dict))
+	r.collectPages(pagesRef, &pages, make(Dict), make(map[*any]bool))
 	return pages, nil
 }
 
 // inheritableKeys are page attributes inherited from ancestor Pages nodes (PDF spec 7.7.3.4).
 var inheritableKeys = []Name{"Resources", "MediaBox", "CropBox", "Rotate"}
 
-func (r *Reader) collectPages(obj any, pages *[]Dict, inherited Dict) {
+// collectPages walks a page tree. visited holds the Kids arrays walked so far, by
+// first element: a tree that contains itself ends there.
+func (r *Reader) collectPages(obj any, pages *[]Dict, inherited Dict, visited map[*any]bool) {
 	d, ok := r.ResolveDict(obj)
 	if !ok {
 		return
@@ -948,16 +904,13 @@ func (r *Reader) collectPages(obj any, pages *[]Dict, inherited Dict) {
 	typ, _ := d.Name("Type")
 	switch typ {
 	case "Pages":
-		kids, ok := d["Kids"]
-		if !ok {
+		kids, _ := r.ResolveArray(d["Kids"])
+		if len(kids) == 0 || visited[&kids[0]] {
 			return
 		}
-		arr, ok := r.ResolveArray(kids)
-		if !ok {
-			return
-		}
-		for _, kid := range arr {
-			r.collectPages(kid, pages, merged)
+		visited[&kids[0]] = true
+		for _, kid := range kids {
+			r.collectPages(kid, pages, merged, visited)
 		}
 	case "Page":
 		// Apply inherited attributes the page doesn't define itself.

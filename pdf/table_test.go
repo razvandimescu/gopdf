@@ -207,6 +207,38 @@ func TestFindTableAcrossPages_ProsePageWithoutHeader(t *testing.T) {
 	}
 }
 
+func TestFindTableAcrossPages_LastRecordAboveSignatures(t *testing.T) {
+	signatures := []TextSpan{
+		makeSpan(50, 600, "Requested by:"), makeSpan(50, 560, "Approved by:"), makeSpan(50, 520, "Received by:"),
+	}
+	cases := []struct {
+		name string
+		page []TextSpan
+		want []string
+	}{
+		{"record", datedPage(false, "02-04"), []string{"01-04", "02-04"}},
+		{"record over two lines", append(datedPage(false, "02-04"), makeSpan(150, 686, "refund")), []string{"01-04", "02-04", ""}},
+		{"prose that opens with a digit", []TextSpan{makeSpan(50, 700, "14 days")}, []string{"01-04"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tbl := FindTableAcrossPages([][]TextSpan{datedPage(true, "01-04"), append(c.page, signatures...)}, &TableOpts{
+				Headers: []string{"Date", "Amount"},
+			})
+			if tbl == nil {
+				t.Fatal("expected table")
+			}
+			var got []string
+			for i := range tbl.Rows {
+				got = append(got, tbl.CellText(i, 0))
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("dates = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func datedPage(header bool, date string) []TextSpan {
 	var spans []TextSpan
 	if header {

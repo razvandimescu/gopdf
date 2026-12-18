@@ -12,10 +12,28 @@ Pure Go table extraction from PDFs — plus positioned text, search, creation, m
   <img src="assets/sample-statement.png" width="600" alt="An invented bank statement: a table of dates, descriptions, debits, credits and balances, in which two descriptions continue on a second line" />
 </p>
 
+**[Try it on your own PDF](https://razvandimescu.github.io/gopdf/)**. The page runs gopdf in your browser and does not upload the file.
+
 ```bash
-go install github.com/razvandimescu/gopdf/cmd/gopdf@latest
-gopdf tables sample-statement.pdf -format csv
+go get github.com/razvandimescu/gopdf@latest
 ```
+
+```go
+import "github.com/razvandimescu/gopdf/pdf"
+
+doc, err := pdf.OpenFile("sample-statement.pdf")
+if err != nil {
+    log.Fatal(err)
+}
+tables, err := doc.Page(0).Tables()
+if err != nil {
+    log.Fatal(err)
+}
+fmt.Println(tables[0].CellByName(2, "Description")) // "Transfer from savings Ref: April rent"
+fmt.Println(tables[0].CellByName(2, "Credit"))      // "625.00"
+```
+
+All the rows of that table:
 
 ```csv
 Date,Description,Debit,Credit,Balance
@@ -29,13 +47,15 @@ Date,Description,Debit,Credit,Balance
 15 Apr 2026,Interest,,1.27,"4,158.03"
 ```
 
-The [statement](assets/sample-statement.pdf) is invented. Chrome printed it to PDF. `gopdf tables` finds its table with no flags. It joins the two descriptions that continue on a second line and keeps empty cells empty.
+The [statement](assets/sample-statement.pdf) is invented. Chrome printed it to PDF. `Page.Tables` finds its table with no options. It joins the two descriptions that continue on a second line and keeps empty cells empty.
 
 Getting structured rows and columns out of an invoice, bank statement, or report normally means shelling out to `pdftotext -layout` and regexing the columns back together, or leaving Go for Python's camelot/tabula. `gopdf` does it natively: tables are located by header anchors or auto-detected from column gaps, with multi-line cell merging and multi-page continuation.
 
 ## Table extraction
 
-`gopdf tables` calls `FindTableAcrossPages`. It finds the header row and continues the table over every page. `AutoTune` tries several `MergeGap` and `MaxRowGap` values and keeps the result with the most rows and the best fill rate.
+`Page.Tables` returns the tables it finds on one page. When the page draws lines in both directions, the cells they make become the table's cells. Other tables are found from the gaps in the text. Start with this method.
+
+`FindTableAcrossPages` returns one table that continues over several pages. It finds the header row and reads the text alone, not the drawn lines. `AutoTune` tries several `MergeGap` and `MaxRowGap` values and keeps the result with the most rows and the best fill rate.
 
 ```go
 doc, err := pdf.OpenFile("sample-statement.pdf")
@@ -49,6 +69,13 @@ for i := 0; i < doc.NumPages(); i++ {
 }
 table := pdf.FindTableAcrossPages(pages, &pdf.TableOpts{AutoTune: true})
 fmt.Println(table.CellByName(2, "Description")) // "Transfer from savings Ref: April rent"
+```
+
+The command line uses this method:
+
+```bash
+go install github.com/razvandimescu/gopdf/cmd/gopdf@latest
+gopdf tables sample-statement.pdf -format csv
 ```
 
 With header anchors, when the column names are known. `AnchorColumn` starts a row only where that column has text, so a line without a date joins the row above it:

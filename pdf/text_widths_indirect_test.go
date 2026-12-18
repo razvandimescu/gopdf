@@ -32,7 +32,7 @@ func buildIndirectWidthsPDF(t *testing.T) []byte {
 // /DescendantFonts are all indirect references — same defect class as
 // buildIndirectWidthsPDF, different (composite-font) code path.
 //
-// The page shows two CIDs: CID 0, which /W covers at 2000/1000em, and CID 1,
+// The page shows CIDs 0 and 2, which /W covers at 2000/1000em, and CID 1,
 // which falls through to /DW. /DW is 500 rather than the 1000 the spec
 // defaults to, because extractText seeds dw with that default — a fixture
 // declaring /DW 1000 reads the same whether the reference resolved or not.
@@ -42,9 +42,13 @@ func buildIndirectCIDWidthsPDF(t *testing.T) []byte {
 		fontRef, contentRef := w.AllocRef(), w.AllocRef()
 		cidRef, descendantsRef := w.AllocRef(), w.AllocRef()
 		dwRef, wRef := w.AllocRef(), w.AllocRef()
+		listRef, widthRef, twoRef := w.AllocRef(), w.AllocRef(), w.AllocRef()
 
 		w.WriteObject(dwRef, 500)
-		w.WriteObject(wRef, Array{0, Array{2000}})
+		w.WriteObject(twoRef, 2)
+		w.WriteObject(widthRef, 2000)
+		w.WriteObject(listRef, Array{widthRef})
+		w.WriteObject(wRef, Array{0, listRef, twoRef, twoRef, widthRef})
 		w.WriteObject(cidRef, Dict{
 			"Type": Name("Font"), "Subtype": Name("CIDFontType2"), "BaseFont": Name("CustomCID"),
 			"DW": dwRef, "W": wRef,
@@ -54,7 +58,7 @@ func buildIndirectCIDWidthsPDF(t *testing.T) []byte {
 			"Type": Name("Font"), "Subtype": Name("Type0"), "BaseFont": Name("CustomCID"),
 			"Encoding": Name("Identity-H"), "DescendantFonts": descendantsRef,
 		})
-		w.WriteStream(contentRef, Dict{}, []byte("BT /F1 100 Tf 72 700 Td <00000001> Tj ET"))
+		w.WriteStream(contentRef, Dict{}, []byte("BT /F1 100 Tf 72 700 Td <000000010002> Tj ET"))
 
 		return fontPage(pagesRef, fontRef, contentRef)
 	})
@@ -149,13 +153,12 @@ func TestFontWidths_IndirectSimpleFontWidthsArray(t *testing.T) {
 }
 
 func TestFontWidths_IndirectCIDWidths(t *testing.T) {
-	// Both widths are reached through the indirect /DescendantFonts array:
-	// CID 0 from /W at 2000/1000em (200pt at Tf 100) and CID 1 from /DW at
-	// 500/1000em (50pt). Pre-fix, neither resolved and both glyphs took the
-	// hardcoded 0.6em default, for 120pt.
+	// All widths are reached through the indirect /DescendantFonts array:
+	// CIDs 0 and 2 from /W at 2000/1000em (200pt each at Tf 100) and CID 1
+	// from /DW at 500/1000em (50pt).
 	span := soleSpan(t, buildIndirectCIDWidthsPDF(t))
 	got := span.EndX - span.X
-	if want := 250.0; math.Abs(got-want) > 0.01 {
+	if want := 450.0; math.Abs(got-want) > 0.01 {
 		t.Errorf("run advance = %v, want %v (indirect /W, /DW, or /DescendantFonts not resolved)", got, want)
 	}
 }

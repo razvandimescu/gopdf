@@ -129,7 +129,11 @@ func slot(lines []float64, v float64) int {
 }
 
 func middle(s TextSpan) (x, y float64) {
-	return (s.X + s.end()) / 2, s.Y + 0.3*s.FontSize
+	if math.Abs(s.angle) <= angleTolerance {
+		return (s.X + s.end()) / 2, s.Y + 0.3*s.FontSize
+	}
+	sin, cos := math.Sincos(s.angle)
+	return (s.X+s.EndX)/2 - 0.3*s.FontSize*sin, (s.Y+s.endY)/2 + 0.3*s.FontSize*cos
 }
 
 func (g grid) holds(s TextSpan) bool {

@@ -25,13 +25,13 @@ func TestMalformedObjectsAreErrors(t *testing.T) {
 	}
 }
 
-func TestMalformedContentEnds(t *testing.T) {
+func TestMalformedContentReadsOn(t *testing.T) {
 	// An array nested past the limit is skipped whole, so what follows it
 	// inside the outer array does not run as operators.
 	deep := "[" + strings.Repeat("[", maxNesting) + strings.Repeat("]", maxNesting) + " (inside) Tj ] 0 d"
 	for _, tc := range []struct{ name, content, want string }{
-		{"stray brace in an array", "[(Hello) } ] TJ", "Hello"},
-		{"stray brace between operators", "(Hello) Tj } (lost) Tj", "Hello"},
+		{"stray brace in an array", "[ } (Hello)] TJ", "Hello"},
+		{"stray brace between operators", "} (Hello) Tj", "Hello"},
 		{"array nested past the limit", deep + " (Hello) Tj", "Hello"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -555,7 +555,7 @@ func (r *Reader) streamIsEncrypted(d Dict) bool {
 // cipher into garbage, and nothing downstream notices: applyFilter treats /Crypt
 // as an unknown filter and passes it through.
 func (r *Reader) identityCrypted(d Dict) bool {
-	filters := filterNames(d)
+	filters := r.filterNames(d)
 	i := 0
 	for ; i < len(filters); i++ {
 		if filters[i] == "Crypt" {
@@ -566,13 +566,8 @@ func (r *Reader) identityCrypted(d Dict) bool {
 		return false
 	}
 	var parms Dict
-	if arr, ok := r.ResolveArray(d["DecodeParms"]); ok {
-		if i < len(arr) {
-			parms, _ = r.ResolveDict(arr[i])
-		}
-	} else if i == 0 {
-		// A bare dictionary describes the first filter only.
-		parms, _ = r.ResolveDict(d["DecodeParms"])
+	if list := r.resolveList(d["DecodeParms"]); i < len(list) {
+		parms, _ = list[i].(Dict)
 	}
 	// An absent /Name defaults to /Identity, so a bare /Crypt is an opt-out too.
 	name, ok := parms.Name("Name")

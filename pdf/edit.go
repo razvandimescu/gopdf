@@ -300,7 +300,9 @@ func (e *Editor) Apply() ([]byte, error) {
 
 		existingContent := stripped
 		if !textRemoved {
-			existingContent, _ = reader.PageContent(pageDict)
+			if existingContent, err = reader.PageContent(pageDict); err != nil {
+				return nil, fmt.Errorf("editing page %d: %w", i, err)
+			}
 		}
 
 		var extra strings.Builder

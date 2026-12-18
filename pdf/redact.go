@@ -72,6 +72,7 @@ type showRecorder struct {
 	pending []showItem
 	runs    []textRun
 	open    []*section
+	err     error // why a form the page draws cannot be read
 }
 
 // section is a marked-content section whose property list carries text that
@@ -206,14 +207,17 @@ func (r *showRecorder) finish(op string, start, end int, fontSize, tc, tw, th fl
 // frame to restore afterwards. A form reached by anything but an indirect
 // reference cannot be replaced on write, so its operations are dropped rather
 // than recorded and silently ignored.
-func (r *showRecorder) enter(ref any, data []byte) showFrame {
+func (r *showRecorder) enter(ref any, form *Stream) showFrame {
 	if r == nil {
 		return showFrame{}
+	}
+	if form.err != nil {
+		r.err = form.err
 	}
 	outer := r.cur
 	if n, ok := ref.(Ref); ok {
 		r.cur = showFrame{stream: n.Num, recordable: true}
-		r.data[n.Num] = data
+		r.data[n.Num] = form.Data
 	} else {
 		r.cur = showFrame{}
 	}
@@ -627,14 +631,14 @@ func recordPage(r *Reader, page Dict) (*showRecorder, error) {
 	}
 	rec := newShowRecorder(content)
 	extractTextWithResources(content, r.PageFonts(page), r, r.PageResources(page), pageRotationMatrix(page), 0, rec, nil)
-	return rec, nil
+	return rec, rec.err
 }
 
 // markPage records everything page draws and marks the glyphs that neither the
 // queries nor rects leave standing.
 func markPage(r *Reader, page Dict, queries []string, rects []Rect) (*showRecorder, error) {
 	rec, err := recordPage(r, page)
-	if rec == nil {
+	if rec == nil || err != nil {
 		return nil, err
 	}
 

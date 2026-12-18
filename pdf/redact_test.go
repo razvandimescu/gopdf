@@ -112,6 +112,34 @@ func TestRemoveTextAfterInlineImage(t *testing.T) {
 	}
 }
 
+// Readers step over a character no token starts with. Stopping there instead
+// left the text after it in the file, with no error to say so.
+func TestRemoveTextPastAStrayCharacter(t *testing.T) {
+	for _, before := range []string{"", "q BI /F /Fl ID \x80 EI Q ) "} {
+		doc := removeText(t, contentPDF(t, before+"BT /F1 12 Tf 72 700 Td (keep) Tj ) (secret) Tj [(se) } (cret)] TJ ET"), "secret")
+		if content := string(mustContent(t, doc.reader, doc.pages[0])); strings.Contains(content, "cret") {
+			t.Errorf("the removed codes are still in the content stream:\n%s", content)
+		}
+	}
+}
+
+// A form gopdf cannot read may still show its text elsewhere.
+func TestRemoveTextReportsAFormItCannotRead(t *testing.T) {
+	ed := NewEditor(buildRawPDF(t, func(w *Writer, pagesRef Ref) Dict {
+		formRef, contentRef := w.AllocRef(), w.AllocRef()
+		w.WriteObject(formRef, &Stream{Data: []byte("not a deflate stream"), Dict: Dict{
+			"Subtype": Name("Form"), "Filter": Name("FlateDecode"), "Length": 20,
+		}})
+		w.WriteStream(contentRef, Dict{}, []byte("/Fm Do"))
+		return Dict{"Type": Name("Page"), "Parent": pagesRef, "Contents": contentRef,
+			"Resources": Dict{"XObject": Dict{"Fm": formRef}}}
+	}))
+	ed.RemoveText("secret")
+	if _, err := ed.Apply(); err == nil {
+		t.Error("Apply returned no error")
+	}
+}
+
 // The surviving text must not reflow: a removed run leaves a kerning number
 // worth exactly the advance it had, so what follows stays where the reader
 // last saw it.

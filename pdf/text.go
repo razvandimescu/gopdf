@@ -554,7 +554,10 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 
 	for {
 		tok, err := lex.NextToken()
-		if err != nil || tok.Type == TEOF {
+		if err != nil {
+			continue
+		}
+		if tok.Type == TEOF {
 			break
 		}
 
@@ -779,7 +782,7 @@ func extractTextWithResources(content []byte, fonts map[Name]Dict, reader *Reade
 									formCTM = matMul6(fm, ctm)
 								}
 								formResources, _ := reader.ResolveDict(stream.Dict["Resources"])
-								outer := rec.enter(xobjRef, stream.Data)
+								outer := rec.enter(xobjRef, stream)
 								spans = append(spans, extractTextWithResources(stream.Data, formFonts, reader, formResources, formCTM, depth+1, rec, paths)...)
 								rec.leave(outer)
 							}
@@ -834,7 +837,10 @@ func parseInlineArray(lex *Lexer, depth int) Array {
 	var arr Array
 	for {
 		tok, err := lex.NextToken()
-		if err != nil || tok.Type == TEOF || tok.Type == TArrayEnd {
+		if err != nil {
+			continue
+		}
+		if tok.Type == TEOF || tok.Type == TArrayEnd {
 			break
 		}
 		switch tok.Type {
@@ -879,7 +885,8 @@ func skipNested(lex *Lexer, open, close TokenType) {
 // skipInlineImage moves lex from just after BI to just after the image's EI.
 // Image data is binary and can hold EI by chance, so unfiltered data ends
 // where its dictionary says it does; filtered data has no length to compute,
-// and ends at the first EI the content stream carries on after.
+// and ends at the first EI the content stream carries on after, or at the first
+// one when it carries on after none.
 func skipInlineImage(lex *Lexer) {
 	dict := Dict{}
 	p := Parser{lex: lex}
@@ -912,13 +919,17 @@ func skipInlineImage(lex *Lexer) {
 			return
 		}
 	}
-	for lex.pos < len(data)-2 {
-		if isWhitespace(data[lex.pos]) && atEI(data, lex.pos+1) && resumesContent(data[lex.pos+3:]) {
-			lex.pos += 3
-			return
+	first := len(data)
+	for i := lex.pos; i < len(data)-2; i++ {
+		if isWhitespace(data[i]) && atEI(data, i+1) {
+			if resumesContent(data[i+3:]) {
+				lex.pos = i + 3
+				return
+			}
+			first = min(first, i+3)
 		}
-		lex.pos++
 	}
+	lex.pos = first
 }
 
 // inlineImageLength is the byte length of an unfiltered inline image's data,

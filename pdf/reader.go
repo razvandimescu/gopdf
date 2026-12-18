@@ -2,13 +2,13 @@ package pdf
 
 import (
 	"bytes"
-	"compress/lzw"
 	"compress/zlib"
 	"encoding/ascii85"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -333,7 +333,8 @@ func (r *Reader) readXRefStream(pos int) error {
 
 // readStreamData reads raw stream bytes after a dict, handling FlateDecode.
 // readStreamData returns the decoded stream bytes and the original
-// pre-filter raw bytes (a slice into the underlying PDF data).
+// pre-filter raw bytes (a slice into the underlying PDF data). Raw bytes that
+// come with an error are those of a stream that cannot be decoded.
 func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byte, error) {
 	// Expect "stream" keyword.
 	lex.skipWhitespaceAndComments()
@@ -401,35 +402,37 @@ func (r *Reader) readStreamData(lex *Lexer, d Dict, num, gen int) ([]byte, []byt
 		return raw, raw, nil
 	}
 
-	filters := filterNames(d)
-	parmsList := decodeParmsList(d)
+	filters := r.filterNames(d)
+	parmsList := r.resolveList(d["DecodeParms"])
 
 	// Apply filters in order.
 	data := raw
 	for i, f := range filters {
 		var parms Dict
 		if i < len(parmsList) {
-			parms = parmsList[i]
+			parms, _ = parmsList[i].(Dict)
 		}
 		var err error
 		data, err = applyFilter(data, f, parms)
 		if err != nil {
-			return nil, nil, fmt.Errorf("filter %s: %w", f, err)
+			return nil, raw, fmt.Errorf("filter %s: %w", f, err)
 		}
 	}
 	return data, raw, nil
 }
 
-func decodeParmsList(d Dict) []Dict {
-	if dp, ok := d.Dict("DecodeParms"); ok {
-		return []Dict{dp}
+// resolveList reads a /Filter or /DecodeParms value, an array or the one
+// element that stands for it, and leaves the document's own objects as they are.
+func (r *Reader) resolveList(obj any) Array {
+	list, ok := r.ResolveArray(obj)
+	if !ok {
+		list = Array{obj}
 	}
-	dpa, _ := d.Array("DecodeParms")
-	parmsList := make([]Dict, len(dpa))
-	for i, item := range dpa {
-		parmsList[i], _ = item.(Dict)
+	resolved := make(Array, len(list))
+	for i, item := range list {
+		resolved[i] = r.Resolve(item)
 	}
-	return parmsList
+	return resolved
 }
 
 func applyFilter(data []byte, filter Name, parms Dict) ([]byte, error) {
@@ -445,16 +448,15 @@ func applyFilter(data []byte, filter Name, parms Dict) ([]byte, error) {
 		return decoded, nil
 
 	case "LZWDecode":
-		r := lzw.NewReader(bytes.NewReader(data), lzw.MSB, 8)
-		decoded, err := io.ReadAll(r)
-		r.Close()
+		early := 1
+		if v, ok := parms.Int("EarlyChange"); ok && v == 0 {
+			early = 0
+		}
+		decoded, err := lzwDecode(data, early)
 		if err != nil {
-			return nil, fmt.Errorf("lzw: %w", err)
+			return nil, err
 		}
-		if parms != nil {
-			return applyPredictorWithParms(decoded, parms)
-		}
-		return decoded, nil
+		return applyPredictorWithParms(decoded, parms)
 
 	case "ASCII85Decode":
 		// Strip ~> end marker if present.
@@ -472,9 +474,11 @@ func applyFilter(data []byte, filter Name, parms Dict) ([]byte, error) {
 	case "ASCIIHexDecode":
 		return decodeASCIIHex(data)
 
-	default:
-		// Unknown filter — return as-is (e.g. DCTDecode for images).
+	case "Crypt":
 		return data, nil
+
+	default:
+		return nil, errors.New("not supported")
 	}
 }
 
@@ -497,6 +501,47 @@ func decompress(data []byte) ([]byte, error) {
 		return out, nil
 	}
 	return out, err
+}
+
+// lzwDecode reverses LZWDecode. Table entry n is what code n after the last
+// clear gave, plus the byte that follows it, so starts stands for the table.
+// Codes widen early codes before the table fills the current width: one by
+// default in a PDF, where compress/lzw has none.
+func lzwDecode(data []byte, early int) ([]byte, error) {
+	const clearTable, endOfData = 256, 257
+	var out []byte
+	var starts []int
+	var buffer uint32
+	var buffered int
+	for _, b := range data {
+		buffer, buffered = buffer<<8|uint32(b), buffered+8
+		width := min(bits.Len(uint(endOfData+len(starts)+early)), 12)
+		if buffered < width {
+			continue
+		}
+		buffered -= width
+		code := int(buffer>>buffered) & (1<<width - 1)
+		entry := code - endOfData - 1
+		starts = append(starts, len(out))
+		switch {
+		case code < clearTable:
+			out = append(out, byte(code))
+		case code == clearTable:
+			starts = starts[:0]
+		case code == endOfData:
+			return out, nil
+		case entry < len(starts)-1:
+			for i := starts[entry]; i <= starts[entry+1]; i++ {
+				out = append(out, out[i])
+			}
+		default:
+			return nil, fmt.Errorf("lzw: code %d is not in the table", code)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("lzw: %w", io.ErrUnexpectedEOF)
+	}
+	return out, nil
 }
 
 func applyPredictorWithParms(data []byte, dp Dict) ([]byte, error) {
@@ -661,7 +706,8 @@ func abs(x int) int {
 }
 
 // Resolve dereferences a Ref to its underlying object.
-// Non-Ref values are returned as-is.
+// Non-Ref values are returned as-is. An object that refers to itself before it
+// is read sees null there.
 func (r *Reader) Resolve(obj any) any {
 	ref, ok := obj.(Ref)
 	if !ok {
@@ -670,6 +716,7 @@ func (r *Reader) Resolve(obj any) any {
 	if cached, ok := r.cache[ref.Num]; ok {
 		return cached
 	}
+	r.cache[ref.Num] = nil
 
 	// Check for compressed object first.
 	if cref, ok := r.compressed[ref.Num]; ok {
@@ -807,10 +854,10 @@ func (r *Reader) parseObjectAt(pos int) (any, error) {
 		// Check for "stream" keyword.
 		if savedPos+6 <= len(r.data) && string(r.data[savedPos:savedPos+6]) == "stream" {
 			data, raw, err := r.readStreamData(lex, d, num, gen)
-			if err != nil {
+			if err != nil && raw == nil {
 				return nil, err
 			}
-			obj = &Stream{Dict: d, Data: data, Raw: raw}
+			obj = &Stream{Dict: d, Data: data, Raw: raw, err: err}
 		}
 	}
 
@@ -935,7 +982,7 @@ func (r *Reader) PageContent(page Dict) ([]byte, error) {
 func (r *Reader) contentStream(obj any) ([]byte, error) {
 	switch c := r.Resolve(obj).(type) {
 	case *Stream:
-		return c.Data, nil
+		return c.Data, c.err
 	case nil:
 		if ref, ok := obj.(Ref); ok && r.defines(ref) {
 			return nil, fmt.Errorf("content stream %d %d R cannot be read", ref.Num, ref.Gen)

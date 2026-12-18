@@ -589,6 +589,9 @@ func FindTableAcrossPages(pages [][]TextSpan, opts *TableOpts) *Table {
 				// after the table are keyed by words.
 				rows := collectContinuation(spans, result.Columns, opts)
 				key := max(0, result.ColumnByName(opts.AnchorColumn))
+				if !digitKeyed(rows, key) {
+					rows = leadingRecords(rows, key)
+				}
 				if digitKeyed(result.Rows, key) && digitKeyed(rows, key) {
 					result.Rows = append(result.Rows, rows...)
 				}
@@ -1430,6 +1433,23 @@ func discoverColumnsForHeaders(pages [][]TextSpan, opts *TableOpts) []Column {
 	}
 
 	return remapColumnsToData(columns, allDataRows)
+}
+
+// leadingRecords returns the rows above the first one keyed by a word, such as
+// a signature line under the last records of a table. A digit that opens a line
+// of prose fills no other column, and then there are no records.
+func leadingRecords(rows []Row, keyCol int) []Row {
+	for i, r := range rows {
+		key := keyCellText(r, keyCol)
+		switch {
+		case key == "":
+		case !startsWithDigit(key):
+			return rows[:i]
+		case len(filledTexts(r)) < 2:
+			return nil
+		}
+	}
+	return rows
 }
 
 // collectContinuation collects the rows that continue the previous page's

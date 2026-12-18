@@ -176,6 +176,10 @@ h2 {
   color: var(--faded);
 }
 
+p.hint {
+  margin: 0 0 0.5rem;
+}
+
 button {
   padding: 0.125rem 0.625rem;
   color: var(--ink);
@@ -348,7 +352,13 @@ pre {
   }
 
   .seen {
-    position: static;
+    top: 0;
+    z-index: 1;
+    background: var(--ledger);
+  }
+
+  #sheet svg {
+    width: min(100%, calc(40vh * var(--ratio)));
   }
 }
 

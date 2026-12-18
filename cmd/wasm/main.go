@@ -1,20 +1,25 @@
 //go:build js && wasm
 
 // Command wasm lets JavaScript read a PDF with gopdf. It sets a global object
-// gopdf with open(bytes) and page(index); both return {value} or {error}.
+// gopdf with its version, open(bytes) and page(index); both functions return
+// {value} or {error}.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"syscall/js"
 
 	"github.com/razvandimescu/gopdf/pdf"
 )
 
-var doc *pdf.Document
+var (
+	version = "dev"
+	doc     *pdf.Document
+)
 
 func main() {
-	js.Global().Set("gopdf", map[string]any{"open": export(open), "page": export(page)})
+	js.Global().Set("gopdf", map[string]any{"version": version, "open": export(open), "page": export(page)})
 	select {}
 }
 
@@ -37,8 +42,13 @@ func open(bytes js.Value) (any, error) {
 	data := make([]byte, bytes.Length())
 	js.CopyBytesToGo(data, bytes)
 	opened, err := pdf.OpenBytes(data)
-	if err != nil {
-		return nil, err
+	switch {
+	case errors.Is(err, pdf.ErrEncrypted):
+		return nil, errors.New("it needs a password, which this page cannot take")
+	case errors.Is(err, pdf.ErrUnsupportedEncryption):
+		return nil, errors.New("its encryption is not supported")
+	case err != nil:
+		return nil, errors.New("it is not a PDF or it is damaged")
 	}
 	doc = opened
 	return doc.NumPages(), nil

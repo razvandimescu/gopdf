@@ -25,7 +25,7 @@
       <section class="intro">
         <h1>Drop a PDF, get its tables.</h1>
         <div>
-          <p>gopdf is a Go library that finds the tables in a PDF and returns their rows and columns. This page runs it in your browser.</p>
+          <p>gopdf is a Go library with no dependencies, under the MIT licence. It finds the tables in a PDF and returns their rows and columns. This page runs it in your browser.</p>
           <p>Your file is not uploaded. Turn off your network and it still works.</p>
           <label class="choose">Choose a PDF<input id="file" type="file" accept="application/pdf,.pdf" /></label>
         </div>
@@ -48,8 +48,9 @@
         <div class="returned">
           <div class="heading">
             <h2>What it returns</h2>
-            <span class="hint">Pick a cell to see where it came from.</span>
+            <span class="hint" id="hint">Pick a cell to see where it came from.</span>
           </div>
+          <p class="hint">Wrong or missing table? <a id="report" href="https://github.com/razvandimescu/gopdf/issues/new">Tell us</a></p>
           <div id="tables"></div>
         </div>
       </section>
@@ -57,11 +58,12 @@
       <section class="code">
         <div>
           <h2>The same in Go</h2>
-          <p>No CGo and no dependencies outside the standard library.</p>
+          <p>This page runs gopdf <span id="version" translate="no"></span>. It needs no CGo and nothing outside the standard library.</p>
           <p>It reads text that is stored in the file. A scanned page has none, so it gives nothing.</p>
-          <p>Some tables come out wrong. If yours does, <a href="https://github.com/razvandimescu/gopdf/issues/new">open an issue</a> and describe the table. Don’t attach a private file.</p>
         </div>
-        <pre translate="no"><code>go get github.com/razvandimescu/gopdf
+        <pre translate="no"><code>go get github.com/razvandimescu/gopdf@latest
+
+import "github.com/razvandimescu/gopdf/pdf"
 
 doc, err := pdf.OpenFile("statement.pdf")
 if err != nil {
@@ -72,8 +74,11 @@ if err != nil {
     log.Fatal(err)
 }
 for _, table := range tables {
-    for i := range table.Rows {
-        fmt.Println(table.CellText(i, 0))
+    for _, row := range table.Rows {
+        for _, cell := range row.Cells {
+            fmt.Print(cell.Text, "\t")
+        }
+        fmt.Println()
     }
 }</code></pre>
       </section>

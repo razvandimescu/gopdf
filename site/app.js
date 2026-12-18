@@ -17,22 +17,37 @@ const draw = (name, attributes, text = '') => {
   return element;
 };
 
+const reportUrl = (version) =>
+  `https://github.com/razvandimescu/gopdf/issues/new?${new URLSearchParams({
+    title: 'Wrong or missing table',
+    body: `gopdf ${version}, demo page\n\nWhat is wrong:\n\nDoes the table have drawn lines:\n\nPlease don’t attach a private file.`,
+  })}`;
+
 let reader;
 let dropBusyReader = () => {};
 
 const startReader = () =>
   new Promise((resolve, reject) => {
     const worker = new Worker('worker.js');
-    worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(worker));
-    worker.onerror = () => reject(new Error('The reader did not start.'));
+    worker.onmessage = ({ data }) => {
+      if (data.error) {
+        reject(new Error(data.error));
+        return;
+      }
+      at('version').textContent = data.version;
+      at('report').href = reportUrl(data.version);
+      resolve(worker);
+    };
+    worker.onerror = () => reject(new Error('the worker did not start'));
   }).catch((error) => {
     reader = undefined;
     throw error;
   });
 
+const ready = () => (reader ??= startReader());
+
 const call = async (name, arg) => {
-  reader ??= startReader();
-  const mine = reader;
+  const mine = ready();
   const worker = await mine;
 
   return new Promise((resolve, reject) => {
@@ -113,14 +128,15 @@ const markTable = ({ columns, rows }) => {
   });
 };
 
-const link = (...elements) => {
-  const light = (on) => () => elements.forEach((element) => element.classList.toggle('lit', on));
-  elements.forEach((element) => {
-    element.addEventListener('pointerenter', light(true));
-    element.addEventListener('pointerleave', light(false));
-    element.addEventListener('focus', light(true));
-    element.addEventListener('blur', light(false));
+const link = (cell, boxes) => {
+  const light = (on) => [cell, ...boxes].forEach((element) => element.classList.toggle('lit', on));
+  [cell, ...boxes].forEach((element) => {
+    element.addEventListener('pointerenter', () => light(true));
+    element.addEventListener('pointerleave', () => light(cell === document.activeElement));
   });
+  cell.addEventListener('focus', () => light(true));
+  cell.addEventListener('blur', () => light(false));
+  boxes.forEach((box) => box.addEventListener('click', () => cell.focus()));
 };
 
 const STEPS = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
@@ -177,7 +193,7 @@ const showTable = (table, sheet) => {
         );
         sheet.append(...boxes);
         if (boxes.length) {
-          link(element, ...boxes);
+          link(element, boxes);
         }
         return element;
       }),
@@ -216,6 +232,7 @@ const showPage = ({ width, height, spans, tables }) => {
       ? tables.map((table) => showTable(table, sheet))
       : [make('p', { className: 'none', textContent: spans.length ? 'gopdf finds no table on this page.' : 'gopdf finds no text on this page. It may be a scan.' })]),
   );
+  at('hint').hidden = !tables.length;
   at('sheet').replaceChildren(sheet);
   at('bench').hidden = false;
 };
@@ -258,9 +275,18 @@ const attempt = async (name, work) => {
 
 const read = (name, bytes) =>
   attempt(name, async (turn, current) => {
-    say(`Reading ${name}…`);
+    say(`Loading gopdf (1.3 MB), then reading ${name}…`);
     dropBusyReader();
-    const { value: pages } = await call('open', new Uint8Array(await bytes()));
+    const [data, worker] = await Promise.all([bytes(), ready().catch(() => null)]);
+    if (!current()) {
+      return;
+    }
+    if (!worker) {
+      say('gopdf did not load. Reload the page.', true);
+      return;
+    }
+    say(`Reading ${name}…`);
+    const { value: pages } = await call('open', new Uint8Array(data));
     if (!pages) {
       throw new Error('it has no pages');
     }
@@ -273,12 +299,15 @@ const read = (name, bytes) =>
         first = file;
         break;
       }
-      if (current()) {
+      if (current() && index % 25 === 24) {
         say(`Looking for a table in ${name}: page ${index + 1} of ${pages}`);
       }
     }
     if (current()) {
       show(first);
+      if (pages > 1 && !first.page.tables.length) {
+        say(`${name}: no table on any of ${pages} pages.`);
+      }
     }
   });
 

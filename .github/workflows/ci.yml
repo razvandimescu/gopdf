@@ -34,6 +34,10 @@ jobs:
       - name: Test
         run: go test -v -count=1 -coverprofile=coverage.txt ./...
 
+      - name: Test the demo page's reader
+        if: matrix.go-version == 'stable'
+        run: make test-site
+
       - name: Upload coverage
         if: matrix.go-version == 'stable'
         uses: codecov/codecov-action@v5

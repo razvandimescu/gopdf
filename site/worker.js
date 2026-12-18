@@ -5,7 +5,7 @@ const go = new Go();
 WebAssembly.instantiateStreaming(fetch('gopdf.wasm'), go.importObject).then(
   ({ instance }) => {
     go.run(instance);
-    postMessage({});
+    postMessage({ version: gopdf.version });
   },
   (error) => postMessage({ error: String(error) }),
 );

@@ -1,0 +1,303 @@
+const READ_LIMIT_MS = 20_000;
+const SAMPLE = 'sample-statement.pdf';
+
+const at = (id) => document.getElementById(id);
+
+const make = (name, attributes = {}, ...children) => {
+  const element = document.createElement(name);
+  Object.assign(element, attributes);
+  element.append(...children);
+  return element;
+};
+
+const draw = (name, attributes, text = '') => {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', name);
+  Object.entries(attributes).forEach(([key, value]) => element.setAttribute(key, value));
+  element.textContent = text;
+  return element;
+};
+
+let reader;
+let dropBusyReader = () => {};
+
+const startReader = () =>
+  new Promise((resolve, reject) => {
+    const worker = new Worker('worker.js');
+    worker.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(worker));
+    worker.onerror = () => reject(new Error('The reader did not start.'));
+  }).catch((error) => {
+    reader = undefined;
+    throw error;
+  });
+
+const call = async (name, arg) => {
+  reader ??= startReader();
+  const mine = reader;
+  const worker = await mine;
+
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    const replaceReader = () => {
+      worker.terminate();
+      if (reader === mine) {
+        reader = undefined;
+      }
+    };
+    const timer = setTimeout(() => {
+      replaceReader();
+      reject(new Error(`it took longer than ${READ_LIMIT_MS / 1000} seconds`));
+    }, READ_LIMIT_MS);
+    dropBusyReader = replaceReader;
+
+    port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      dropBusyReader = () => {};
+      port1.close();
+      if (data.crashed) {
+        replaceReader();
+      }
+      if (data.error) {
+        reject(new Error(data.error));
+      } else {
+        resolve(data);
+      }
+    };
+    worker.postMessage({ name, arg }, [port2]);
+  });
+};
+
+const say = (text, failed = false) => {
+  at('status').textContent = text;
+  at('status').classList.toggle('failed', failed);
+};
+
+const countOf = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+const boxOf = ({ x, y, width, size }) => ({ left: x, right: x + Math.max(width, 1), top: y - size * 0.8, bottom: y + size * 0.25 });
+
+const around = (boxes) => ({
+  left: Math.min(...boxes.map((box) => box.left)),
+  right: Math.max(...boxes.map((box) => box.right)),
+  top: Math.min(...boxes.map((box) => box.top)),
+  bottom: Math.max(...boxes.map((box) => box.bottom)),
+});
+
+const boxesOf = (cells) => cells.flatMap((cell) => cell?.spans ?? []).map(boxOf);
+
+const between = (groups, end, start) =>
+  groups.slice(1).flatMap((group, i) => {
+    const [from, to] = [groups[i][end], group[start]];
+    return from <= to ? [(from + to) / 2] : [];
+  });
+
+const markTable = ({ columns, rows }) => {
+  const boxes = boxesOf(rows.flat());
+  if (!boxes.length) {
+    return [];
+  }
+
+  const edge = around(boxes);
+  const [left, right, top, bottom] = [edge.left - 5, edge.right + 5, edge.top - 4, edge.bottom + 4];
+  const filled = (groups) => groups.map(boxesOf).filter((group) => group.length).map(around);
+  const across = between(filled(rows), 'bottom', 'top');
+  const down = between(filled(columns.map((_, i) => rows.map((row) => row[i]))), 'right', 'left');
+
+  return [
+    `M${left} ${top}H${right}V${bottom}H${left}Z`,
+    ...down.map((x) => `M${x} ${top}V${bottom}`),
+    ...across.map((y) => `M${left} ${y}H${right}`),
+  ].map((d, i) => {
+    const line = draw('path', { d, class: 'mark', pathLength: 1 });
+    line.style.animationDelay = `${Math.min(i * 45, 900)}ms`;
+    return line;
+  });
+};
+
+const link = (...elements) => {
+  const light = (on) => () => elements.forEach((element) => element.classList.toggle('lit', on));
+  elements.forEach((element) => {
+    element.addEventListener('pointerenter', light(true));
+    element.addEventListener('pointerleave', light(false));
+  });
+};
+
+const csvOf = ({ columns, rows }) =>
+  [columns, ...rows.map((row) => row.map((cell) => cell?.text ?? ''))]
+    .map((row) => row.map((text) => (/[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text)).join(','))
+    .join('\r\n');
+
+const jsonOf = ({ columns, rows }) =>
+  JSON.stringify({ columns, rows: rows.map((row) => row.map((cell) => cell?.text ?? '')) }, null, 2);
+
+const copyButton = (format, textOf) => {
+  const label = `Copy ${format}`;
+  const button = make('button', { type: 'button', textContent: label });
+  button.addEventListener('click', async () => {
+    button.textContent = await navigator.clipboard.writeText(textOf()).then(
+      () => 'Copied',
+      () => 'Copy failed',
+    );
+    setTimeout(() => (button.textContent = label), 1500);
+  });
+  return button;
+};
+
+const showTable = (table, sheet) => {
+  sheet.append(...markTable(table));
+
+  const body = table.rows.map((row) =>
+    make(
+      'tr',
+      {},
+      ...row.map((cell) => {
+        const text = cell?.text ?? '';
+        const element = make('td', { textContent: text, className: text.length < 16 ? 'short' : '' });
+        const boxes = boxesOf([cell]).map(({ left, right, top, bottom }) =>
+          draw('rect', { x: left - 2, y: top - 1, width: right - left + 4, height: bottom - top + 2, class: 'source' }),
+        );
+        sheet.append(...boxes);
+        if (boxes.length) {
+          link(element, ...boxes);
+        }
+        return element;
+      }),
+    ),
+  );
+  const head = make('tr', {}, ...table.columns.map((name) => make('th', { scope: 'col', textContent: name })));
+
+  return make(
+    'article',
+    {},
+    make(
+      'div',
+      { className: 'tools' },
+      make('span', { textContent: `${countOf(table.rows.length, 'row')}, ${countOf(table.columns.length, 'column')}` }),
+      copyButton('CSV', () => csvOf(table)),
+      copyButton('JSON', () => jsonOf(table)),
+    ),
+    make('div', { className: 'scroll', tabIndex: 0 }, make('table', {}, make('thead', {}, head), make('tbody', {}, ...body))),
+  );
+};
+
+const showPage = ({ width, height, spans, tables }) => {
+  const sheet = draw('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'The text of the page, where gopdf found it' });
+  sheet.style.setProperty('--ratio', width / height);
+  sheet.append(
+    ...spans
+      .filter(({ text }) => text.trim())
+      .map(({ x, y, width: length, size, text }) =>
+        draw('text', { x, y, 'font-size': size, ...(length > 0 && { textLength: length, lengthAdjust: 'spacingAndGlyphs' }) }, text),
+      ),
+  );
+  at('tables').replaceChildren(
+    ...(tables.length
+      ? tables.map((table) => showTable(table, sheet))
+      : [make('p', { className: 'none', textContent: spans.length ? 'gopdf finds no table on this page.' : 'gopdf finds no text on this page. It may be a scan.' })]),
+  );
+  at('sheet').replaceChildren(sheet);
+  at('bench').hidden = false;
+};
+
+let openFile = { turn: 0 };
+
+const readPage = async (file, index) => {
+  const { value: page, ms } = await call('page', index);
+  return { ...file, index, page, ms };
+};
+
+const show = (file) => {
+  openFile = file;
+  const { name, pages, index, page, ms } = file;
+  showPage(page);
+  at('place').textContent = `Page ${index + 1} of ${pages}`;
+  at('pager').hidden = pages === 1;
+  at('previous').disabled = index === 0;
+  at('next').disabled = index === pages - 1;
+  say(`${name}: ${countOf(page.tables.length, 'table')} on page ${index + 1}, read in ${ms < 1 ? 'under 1' : Math.round(ms)} ms.`);
+};
+
+const takeTurn = () => {
+  openFile = { ...openFile, turn: openFile.turn + 1 };
+  return openFile.turn;
+};
+
+const attempt = async (name, work) => {
+  const turn = takeTurn();
+  const current = () => openFile.turn === turn;
+  try {
+    await work(turn, current);
+  } catch (error) {
+    if (current()) {
+      at('bench').hidden ||= openFile.name !== name;
+      say(`gopdf could not read ${name}: ${error.message}`, true);
+    }
+  }
+};
+
+const read = (name, bytes) =>
+  attempt(name, async (turn, current) => {
+    say(`Reading ${name}…`);
+    dropBusyReader();
+    const { value: pages } = await call('open', new Uint8Array(await bytes()));
+    if (!pages) {
+      throw new Error('it has no pages');
+    }
+
+    let first;
+    for (let index = 0; index < pages && current(); index++) {
+      const file = await readPage({ name, pages, turn }, index);
+      first ??= file;
+      if (file.page.tables.length) {
+        first = file;
+        break;
+      }
+      if (current()) {
+        say(`Looking for a table in ${name}: page ${index + 1} of ${pages}`);
+      }
+    }
+    if (current()) {
+      show(first);
+    }
+  });
+
+const turnPage = (step) => {
+  const { name, pages, index } = openFile;
+  attempt(name, async (turn, current) => {
+    const file = await readPage({ name, pages, turn }, index + step);
+    if (current()) {
+      show(file);
+    }
+  });
+};
+
+const readFile = (file) => file && read(file.name, () => file.arrayBuffer());
+
+at('previous').addEventListener('click', () => turnPage(-1));
+at('next').addEventListener('click', () => turnPage(1));
+at('file').addEventListener('change', ({ target }) => {
+  readFile(target.files[0]);
+  target.value = '';
+});
+
+const isFile = (event) => event.dataTransfer?.types.includes('Files');
+
+addEventListener('dragover', (event) => {
+  if (isFile(event)) {
+    event.preventDefault();
+    document.body.classList.add('dropping');
+  }
+});
+addEventListener('dragleave', (event) => {
+  if (!event.relatedTarget) {
+    document.body.classList.remove('dropping');
+  }
+});
+addEventListener('drop', (event) => {
+  if (isFile(event)) {
+    event.preventDefault();
+    document.body.classList.remove('dropping');
+    readFile(event.dataTransfer.files[0]);
+  }
+});
+
+read(SAMPLE, async () => (await fetch(SAMPLE)).arrayBuffer());

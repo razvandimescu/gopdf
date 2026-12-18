@@ -1,9 +1,13 @@
-.PHONY: all build test fmt vet cyclo ineffassign misspell staticcheck govulncheck lint check
+.PHONY: all build site test fmt vet cyclo ineffassign misspell staticcheck govulncheck lint check
 
 all: check
 
 build:
 	go build ./...
+
+site:
+	GOOS=js GOARCH=wasm go build -trimpath -ldflags='-s -w' -o site/gopdf.wasm ./cmd/wasm
+	cp "$$(go env GOROOT)/lib/wasm/wasm_exec.js" assets/sample-statement.pdf site/
 
 test:
 	go test -race ./...
